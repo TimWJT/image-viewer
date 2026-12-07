@@ -4,6 +4,14 @@ A fast image **viewer** for PNG, JPG, WebP, GIF and BMP, with a **dark mode for 
 
 Not an editor, not a library, not a cloud album. Your files never leave the machine and the app makes no network requests.
 
+## Download
+
+### [⬇️ Download Image Viewer for Windows](https://github.com/TimWJT/image-viewer/releases/latest)
+
+**Recommended for most people.** On that page, click **Download Image Viewer for Windows** at the top, then open the file it downloads.
+
+On a Mac or Linux, or want a version that runs without installing? The same page lists every other file under **Other downloads**.
+
 ## Run from source
 
 ```bash
