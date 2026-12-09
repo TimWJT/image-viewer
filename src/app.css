@@ -166,6 +166,16 @@ body {
   transition: filter .18s ease;
 }
 
+/* the next image is still loading: fade the old one, show a small spinner */
+#stage.loading #frame { opacity: .35; transition: opacity .15s ease; }
+#stage.loading::after {
+  content: ""; position: absolute; left: 50%; top: 50%;
+  width: 28px; height: 28px; margin: -14px 0 0 -14px;
+  border: 3px solid color-mix(in srgb, var(--muted) 35%, transparent); border-top-color: var(--accent);
+  border-radius: 50%; animation: spin .8s linear infinite; pointer-events: none;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+
 /* image dark mode: the room goes dark too, so an inverted image never sits in a bright frame */
 :root[data-dark-image="on"] #stage { background: var(--stage-dark); }
 :root[data-dark-image="on"] #frame.alpha { --checker-a: var(--checker-dark-a); --checker-b: var(--checker-dark-b); }

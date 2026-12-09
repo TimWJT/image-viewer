@@ -154,9 +154,29 @@ export function clampOffset(offset, size, view) {
   return Math.min(0, Math.max(view - size, offset));
 }
 
-/** Smooth for photos and zoomed-out views, hard pixels once a pixel is big. */
+/**
+ * Smooth for photos and zoomed-out views, hard pixels once a pixel is big.
+ * `scale` counts screen pixels per image pixel (100% = one to one).
+ */
 export function renderingFor(scale) {
   return scale >= 3 ? 'pixelated' : 'auto';
+}
+
+/**
+ * Round a CSS length to whole device pixels, so an image at 100% lands on the
+ * pixel grid instead of being smeared across two screen pixels.
+ */
+export function snapPx(v, dpr = 1) {
+  const r = dpr > 0 && Number.isFinite(dpr) ? dpr : 1;
+  return Math.round(v * r) / r;
+}
+
+/**
+ * Whether a w×h canvas can be made. Browsers refuse past ~268 million pixels or
+ * 32767 px a side, and then copying or saving fails with no reason given.
+ */
+export function canvasFits(w, h) {
+  return w > 0 && h > 0 && w <= 32767 && h <= 32767 && w * h <= 268_435_456;
 }
 
 export function percentLabel(scale) {

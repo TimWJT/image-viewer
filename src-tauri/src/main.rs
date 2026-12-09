@@ -66,6 +66,15 @@ fn path_key(p: &Path) -> String {
 }
 
 fn is_image_path(p: &Path) -> bool {
+    // On Windows "notes.txt:x.png" names a hidden stream inside notes.txt, not
+    // an image; no real file name contains ':' there.
+    if cfg!(windows)
+        && p
+            .file_name()
+            .map_or(true, |n| n.to_string_lossy().contains(':'))
+    {
+        return false;
+    }
     p.extension()
         .and_then(|e| e.to_str())
         .map(|e| IMAGE_EXTS.contains(&e.to_ascii_lowercase().as_str()))
@@ -173,6 +182,17 @@ mod grant_tests {
         g.grant(r"C:\Users\Tim\Pictures\a.png");
         assert!(g.readable(r"c:\users\tim\pictures\B.PNG").is_some());
         assert!(g.readable(r"c:/users/tim/pictures/b.png").is_some());
+    }
+
+    #[test]
+    fn windows_hidden_streams_are_not_images() {
+        if !cfg!(windows) {
+            return;
+        }
+        let mut g = GrantSet::default();
+        g.grant(r"C:\Users\Tim\Pictures\a.png");
+        assert!(g.readable(r"C:\Users\Tim\Pictures\notes.txt:x.png").is_none());
+        assert!(g.grant(r"C:\Users\Tim\Pictures\notes.txt:x.png").is_none());
     }
 
     #[test]
@@ -555,9 +575,21 @@ async fn sibling_images(path: String, grants: State<'_, Grants>) -> Result<Vec<S
         let out = std::fs::read_dir(dir)
             .map_err(|e| e.to_string())?
             .filter_map(|entry| {
-                let p = entry.ok()?.path();
-                // `metadata()` follows symlinks; directories and broken links are skipped.
-                if !is_image_path(&p) || !p.metadata().map(|m| m.is_file()).unwrap_or(false) {
+                let entry = entry.ok()?;
+                let p = entry.path();
+                if !is_image_path(&p) {
+                    return None;
+                }
+                // The directory listing already knows the type, so a big
+                // folder costs no extra disk call per file. Only a link is
+                // followed (`metadata()`), skipping folders and broken links.
+                let kind = entry.file_type().ok()?;
+                let is_file = if kind.is_symlink() {
+                    p.metadata().map(|m| m.is_file()).unwrap_or(false)
+                } else {
+                    kind.is_file()
+                };
+                if !is_file {
                     return None;
                 }
                 Some(p.to_string_lossy().into_owned())

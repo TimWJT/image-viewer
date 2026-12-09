@@ -5,7 +5,7 @@ import {
   stepIndex, neighbourIndexes, clampScale, MIN_SCALE, MAX_SCALE, rotatedSize, fitScale, stepScale,
   wheelFactor, zoomAround, clampOffset, renderingFor, percentLabel, normaliseRotation,
   orientationTransform, darkFilter, darkPixelTransform, darkCopyName, clampStrength,
-  formatBytes, megapixels,
+  formatBytes, megapixels, snapPx, canvasFits,
 } from '../src/logic.js';
 
 /* ---------- folder sorting and next / previous ---------- */
@@ -195,4 +195,21 @@ test('formats and sizes for the details panel', () => {
   assert.equal(formatBytes(NaN), '—');
   assert.equal(megapixels(1920, 1080), '2.1 MP');
   assert.equal(megapixels(64, 64), '4K px');
+});
+
+/* ---------- screen pixels ---------- */
+test('offsets snap to whole screen pixels on scaled displays', () => {
+  assert.equal(snapPx(10.3, 1), 10);
+  assert.equal(snapPx(10.3, 1.5), 10); // 15.45 screen px -> 15
+  assert.equal(snapPx(10.5, 1.5), 16 / 1.5); // 15.75 -> 16
+  assert.equal(snapPx(7.25, 2), 7.5);
+  assert.equal(snapPx(5.4, 0), 5); // a bad ratio falls back to 1
+});
+
+test('canvas size limits are caught before copy or save tries', () => {
+  assert.ok(canvasFits(1920, 1080));
+  assert.ok(canvasFits(16000, 16000));
+  assert.ok(!canvasFits(40000, 100));
+  assert.ok(!canvasFits(20000, 20000));
+  assert.ok(!canvasFits(0, 10));
 });

@@ -7,7 +7,7 @@ import {
   stepIndex, neighbourIndexes, clampScale, rotatedSize, fitScale, stepScale, wheelFactor,
   zoomAround, clampOffset, renderingFor, percentLabel, normaliseRotation, orientationTransform,
   DARK_MODES, DARK_DEFAULTS, clampStrength, darkFilter, darkPixelTransform, darkCopyName,
-  formatBytes, megapixels,
+  formatBytes, megapixels, snapPx, canvasFits,
 } from './logic.js';
 
 const root = document.documentElement;
@@ -140,8 +140,18 @@ function viewSize() {
   return { w: els.stage.clientWidth, h: els.stage.clientHeight };
 }
 
+// Screen pixels per CSS pixel. `scale` counts screen pixels per image pixel, so
+// 100% is one to one even on a display scaled to 125% or 150%, the way other
+// viewers do it; a screenshot at 100% is then pin-sharp instead of blown up.
+function dpr() {
+  return window.devicePixelRatio > 0 ? window.devicePixelRatio : 1;
+}
+
+/** The rotated image's size in CSS pixels at 100%. */
 function boxSize() {
-  return rotatedSize(natW, natH, rotation);
+  const { w, h } = rotatedSize(natW, natH, rotation);
+  const r = dpr();
+  return { w: w / r, h: h / r };
 }
 
 function currentFitScale() {
@@ -158,13 +168,14 @@ function layout() {
   const dh = h * scale;
   ox = clampOffset(ox, dw, v.w);
   oy = clampOffset(oy, dh, v.h);
+  const r = dpr();
   const f = els.frame.style;
   f.width = dw + 'px';
   f.height = dh + 'px';
-  f.transform = `translate(${ox}px, ${oy}px)`;
+  f.transform = `translate(${snapPx(ox, r)}px, ${snapPx(oy, r)}px)`;
   const s = img.style;
-  s.width = natW * scale + 'px';
-  s.height = natH * scale + 'px';
+  s.width = (natW / r) * scale + 'px';
+  s.height = (natH / r) * scale + 'px';
   s.transform = orientationTransform(rotation, flipH, flipV);
   s.imageRendering = renderingFor(scale);
   els.zoomval.textContent = percentLabel(scale);
@@ -257,7 +268,17 @@ function flip(horizontal) {
 /* ---------- showing an image ---------- */
 let showToken = 0;
 
+// A big file can take a moment. Past a short delay the old image fades and a
+// spinner shows, so the title never names one image while showing another.
+let loadingTimer = 0;
+function setLoading(on) {
+  clearTimeout(loadingTimer);
+  if (on) loadingTimer = setTimeout(() => els.stage.classList.add('loading'), 150);
+  else els.stage.classList.remove('loading');
+}
+
 function showEmpty() {
+  setLoading(false);
   els.empty.hidden = false;
   els.error.hidden = true;
   root.removeAttribute('data-has-image');
@@ -278,14 +299,16 @@ async function show(i) {
   index = i;
   const token = ++showToken;
   updateTitle();
+  setLoading(true);
   let next;
   try {
     next = await loadImage(srcOf(entry));
   } catch {
-    if (token === showToken) { showError(entry); updateInfo(); }
+    if (token === showToken) { setLoading(false); showError(entry); updateInfo(); }
     return;
   }
   if (token !== showToken) return;
+  setLoading(false);
 
   // A cached element may still be on stage (same image twice); reuse it as is.
   if (img && img !== next) img.remove();
@@ -463,6 +486,13 @@ function toggleDarkPanel(force) {
 }
 
 /* ---------- canvas export (copy, save dark copy) ---------- */
+class TooBig extends Error {}
+const TOO_BIG = 'This image is too large to copy or save as a copy';
+
+/** A GIF may be animated; a copy keeps only the frame on screen. */
+function stillNote(entry) {
+  return extOf(entry?.name || '') === 'gif' ? ' (as a still image)' : '';
+}
 function canvasFilterWorks(ctx) {
   if (!('filter' in ctx)) return false;
   ctx.filter = 'invert(1)';
@@ -473,7 +503,8 @@ function canvasFilterWorks(ctx) {
 
 /** What is on screen (orientation + optionally the dark filter) at full resolution. */
 function renderCanvas(withDark) {
-  const { w, h } = boxSize();
+  const { w, h } = rotatedSize(natW, natH, rotation);
+  if (!canvasFits(w, h)) throw new TooBig();
   const canvas = document.createElement('canvas');
   canvas.width = w;
   canvas.height = h;
@@ -505,9 +536,9 @@ async function copyImage() {
   try {
     const blob = canvasBlob(renderCanvas(dark.on));
     await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
-    toast(dark.on ? 'Copied the dark version' : 'Copied image');
-  } catch {
-    toast('Could not copy the image');
+    toast((dark.on ? 'Copied the dark version' : 'Copied image') + stillNote(list[index]));
+  } catch (e) {
+    toast(e instanceof TooBig ? TOO_BIG : 'Could not copy the image');
   }
 }
 
@@ -523,7 +554,7 @@ async function saveDarkCopy() {
       const saved = await invoke('save_dark_copy', bytes, {
         headers: { 'x-path': encodeURIComponent(entry.path) },
       });
-      toast(`Saved ${baseName(saved)}`);
+      toast(`Saved ${baseName(saved)}${stillNote(entry)}`);
       refreshFolder();
     } else {
       const a = document.createElement('a');
@@ -535,14 +566,23 @@ async function saveDarkCopy() {
       setTimeout(() => URL.revokeObjectURL(a.href), 4000);
       toast(`Downloaded ${a.download}`);
     }
-  } catch {
-    toast('Could not save the dark copy');
+  } catch (e) {
+    toast(e instanceof TooBig ? TOO_BIG : 'Could not save the dark copy');
   } finally {
     saving = false;
   }
 }
 
-/** Re-read the folder after saving, keeping the current image where it is. */
+// New screenshots saved while the viewer sat in the background show up in
+// next / previous as soon as the window is used again.
+let lastRefresh = 0;
+window.addEventListener('focus', () => {
+  if (Date.now() - lastRefresh < 1000) return;
+  lastRefresh = Date.now();
+  refreshFolder();
+});
+
+/** Re-read the folder (after saving, or on return), keeping the current image where it is. */
 async function refreshFolder() {
   const entry = list[index];
   if (!entry?.path) return;
@@ -738,7 +778,18 @@ els.stage.addEventListener('gesturechange', (e) => {
 // Stop the browser's own page zoom wherever the pointer is.
 window.addEventListener('wheel', (e) => { if (e.ctrlKey) e.preventDefault(); }, { passive: false });
 
-new ResizeObserver(() => { if (img) (fitMode ? fitToWindow() : layout()); }).observe(els.stage);
+new ResizeObserver(() => {
+  if (img) (fitMode ? fitToWindow() : layout());
+  if (darkPanelOpen()) toggleDarkPanel(true); // keep it under its button
+}).observe(els.stage);
+
+// Moving the window to a screen with other scaling changes what 100% means.
+(function watchPixelRatio() {
+  matchMedia(`(resolution: ${dpr()}dppx)`).addEventListener('change', () => {
+    watchPixelRatio();
+    if (img) (fitMode ? fitToWindow() : layout());
+  }, { once: true });
+})();
 
 /* ---------- keyboard ---------- */
 const NON_TEXT_INPUT = new Set(['button', 'checkbox', 'color', 'file', 'image', 'radio', 'reset', 'submit']);
@@ -766,8 +817,13 @@ window.addEventListener('keydown', (e) => {
     return;
   }
 
-  // A focused slider or text box keeps its own arrow keys.
-  if (inTextEntry(e.target) && !mod && !/^F\d+$/.test(key)) return;
+  // A focused text box keeps every plain key; a focused slider only the keys
+  // that move it, so D, [ ] and the rest still work after dragging it.
+  if (!mod && !/^F\d+$/.test(key)) {
+    if (e.target?.type === 'range') {
+      if (/^(Arrow\w+|Home|End|Page(Up|Down))$/.test(key)) return;
+    } else if (inTextEntry(e.target)) return;
+  }
 
   if (key === 'F11') { e.preventDefault(); toggleFullscreen(); return; }
 
@@ -794,12 +850,14 @@ window.addEventListener('keydown', (e) => {
     case '-': case '_': zoomStep(-1); break;
     case '0': animateFit(); break;
     case '1': actualSize(); break;
-    case 'r': rotate(1); break;
-    case 'R': rotate(-1); break;
+    // Shift, not the letter's case, so Caps Lock does not flip the meaning.
+    case 'r': case 'R': rotate(e.shiftKey ? -1 : 1); break;
     case 'h': case 'H': flip(true); break;
     case 'v': case 'V': flip(false); break;
-    case 'd': toggleDark(); break;
-    case 'D': setDarkMode(dark.mode === 'invert' ? 'dim' : 'invert', true); break;
+    case 'd': case 'D':
+      if (e.shiftKey) setDarkMode(dark.mode === 'invert' ? 'dim' : 'invert', true);
+      else toggleDark();
+      break;
     case '[': nudgeStrength(-5); break;
     case ']': nudgeStrength(5); break;
     case 'i': case 'I': toggleInfo(); break;
@@ -820,9 +878,12 @@ let dragDepth = 0;
 if (IS_TAURI) {
   // Rust grants the dropped files before announcing them, so only its
   // "dropped-files" event opens anything; Tauri's own events drive the overlay.
-  listen('tauri://drag-enter', () => els.drop.classList.add('on'));
-  listen('tauri://drag-leave', () => els.drop.classList.remove('on'));
-  listen('tauri://drag-drop', () => els.drop.classList.remove('on'));
+  // Scoped to this window: an unscoped listen() also hears drags over every
+  // other open window, and lit the overlay in all of them.
+  const thisWebview = { target: { kind: 'Webview', label: getCurrentWindow().label } };
+  listen('tauri://drag-enter', () => els.drop.classList.add('on'), thisWebview);
+  listen('tauri://drag-leave', () => els.drop.classList.remove('on'), thisWebview);
+  listen('tauri://drag-drop', () => els.drop.classList.remove('on'), thisWebview);
   listen('dropped-files', (e) => {
     els.drop.classList.remove('on');
     const first = (e.payload || [])[0];
