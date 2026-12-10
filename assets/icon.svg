@@ -1,17 +1,12 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
   <defs>
-    <clipPath id="tile"><rect x="64" y="64" width="896" height="896" rx="200"/></clipPath>
-    <!-- the lower-right triangle: the "dark mode for images" half -->
-    <clipPath id="dark"><path d="M960 64 L960 960 L64 960 Z"/></clipPath>
+    <clipPath id="tile"><rect x="64" y="64" width="896" height="896" rx="230"/></clipPath>
   </defs>
+  <!-- A plain landscape photo: sky, sun, soft rounded hills. -->
   <g clip-path="url(#tile)">
-    <rect x="64" y="64" width="896" height="896" fill="#eef3f2"/>
-    <circle cx="340" cy="330" r="92" fill="#0f766e"/>
-    <path d="M64 790 L350 500 L520 670 L670 520 L960 810 L960 960 L64 960 Z" fill="#0f766e"/>
-    <g clip-path="url(#dark)">
-      <rect x="64" y="64" width="896" height="896" fill="#132120"/>
-      <circle cx="340" cy="330" r="92" fill="#5eead4"/>
-      <path d="M64 790 L350 500 L520 670 L670 520 L960 810 L960 960 L64 960 Z" fill="#5eead4"/>
-    </g>
+    <rect x="64" y="64" width="896" height="896" fill="#7dd3fc"/>
+    <circle cx="700" cy="320" r="96" fill="#fde047"/>
+    <path d="M64 960 L64 740 C150 600 270 460 380 460 C490 460 560 620 640 640 C700 655 740 590 800 590 C870 590 930 680 960 720 L960 960 Z" fill="#22c55e"/>
+    <path d="M64 860 C300 800 700 790 960 840 L960 960 L64 960 Z" fill="#16a34a"/>
   </g>
 </svg>
