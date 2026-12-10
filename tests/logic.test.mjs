@@ -5,13 +5,13 @@ import {
   stepIndex, neighbourIndexes, clampScale, MIN_SCALE, MAX_SCALE, rotatedSize, fitScale, stepScale,
   wheelFactor, zoomAround, clampOffset, renderingFor, percentLabel, normaliseRotation,
   orientationTransform, darkFilter, darkPixelTransform, darkCopyName, clampStrength,
-  formatBytes, megapixels, snapPx, canvasFits,
+  formatBytes, megapixels, snapPx, canvasFits, splitName, nameProblem, needsDesktopDecoder,
 } from '../src/logic.js';
 
 /* ---------- folder sorting and next / previous ---------- */
 test('only supported image extensions count, case-insensitively', () => {
-  for (const n of ['a.png', 'B.JPG', 'c.jpeg', 'd.WebP', 'e.gif', 'f.bmp']) assert.ok(isImageName(n), n);
-  for (const n of ['a.svg', 'notes.txt', 'png', '.png', 'archive.png.zip', 'C:\\x\\noext']) assert.ok(!isImageName(n), n);
+  for (const n of ['a.png', 'B.JPG', 'c.jpeg', 'd.WebP', 'e.gif', 'f.bmp', 'g.avif', 'h.SVG', 'i.tif', 'j.tiff', 'k.HEIC', 'l.heif']) assert.ok(isImageName(n), n);
+  for (const n of ['a.psd', 'notes.txt', 'png', '.png', 'archive.png.zip', 'C:\\x\\noext']) assert.ok(!isImageName(n), n);
   assert.equal(extOf('C:\\Pics\\holiday.final.JPEG'), 'jpeg');
 });
 
@@ -212,4 +212,22 @@ test('canvas size limits are caught before copy or save tries', () => {
   assert.ok(!canvasFits(40000, 100));
   assert.ok(!canvasFits(20000, 20000));
   assert.ok(!canvasFits(0, 10));
+});
+
+/* ---------- rename ---------- */
+test('rename splits off the ending and keeps its case', () => {
+  assert.deepEqual(splitName('C:\\p\\holiday.final.JPG'), { stem: 'holiday.final', ext: '.JPG' });
+  assert.deepEqual(splitName('noext'), { stem: 'noext', ext: '' });
+});
+
+test('rename refuses names Windows cannot hold', () => {
+  assert.equal(nameProblem('holiday 2'), '');
+  for (const bad of ['', '   ', 'a/b', 'a\\b', 'a:b', 'what?', 'x"y', 'end.', 'end ', ' start', 'tab\there']) {
+    assert.notEqual(nameProblem(bad), '', JSON.stringify(bad));
+  }
+});
+
+test('TIFF and HEIC need the desktop app; the rest show in a browser', () => {
+  for (const n of ['a.tif', 'b.TIFF', 'c.heic', 'd.heif']) assert.ok(needsDesktopDecoder(n), n);
+  for (const n of ['a.png', 'b.avif', 'c.svg']) assert.ok(!needsDesktopDecoder(n), n);
 });

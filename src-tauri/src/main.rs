@@ -22,7 +22,17 @@ use std::time::UNIX_EPOCH;
 use tauri::{Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 
-const IMAGE_EXTS: [&str; 6] = ["png", "jpg", "jpeg", "webp", "gif", "bmp"];
+const IMAGE_EXTS: [&str; 12] = [
+    "png", "jpg", "jpeg", "webp", "gif", "bmp", "avif", "svg", "tif", "tiff", "heic", "heif",
+];
+
+/// Formats the webview cannot show on Windows; Rust decodes them (see `wic`).
+#[cfg(windows)]
+const DECODED_EXTS: [&str; 4] = ["tif", "tiff", "heic", "heif"];
+
+fn ext_lower(p: &Path) -> Option<String> {
+    p.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase)
+}
 
 /// The file this process was launched with, if any. Taken exactly once by the
 /// frontend during boot.
@@ -193,6 +203,66 @@ mod grant_tests {
         g.grant(r"C:\Users\Tim\Pictures\a.png");
         assert!(g.readable(r"C:\Users\Tim\Pictures\notes.txt:x.png").is_none());
         assert!(g.grant(r"C:\Users\Tim\Pictures\notes.txt:x.png").is_none());
+    }
+
+    /// Manual check against a real file, which is not committed:
+    /// IMGV_DECODE_IN=photo.heic IMGV_DECODE_OUT=out.png cargo test -- --ignored
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn decode_a_real_file_with_windows_codecs() {
+        let input = std::env::var("IMGV_DECODE_IN").expect("IMGV_DECODE_IN");
+        let png = wic::decode_to_png(Path::new(&input)).expect("decodes");
+        assert!(png.starts_with(&PNG_SIGNATURE));
+        if let Ok(out) = std::env::var("IMGV_DECODE_OUT") {
+            std::fs::write(out, png).unwrap();
+        }
+    }
+
+    /// Manual check on throwaway files (uses the real Recycle Bin):
+    /// IMGV_FILE_TEST_DIR=<empty scratch folder> cargo test file_actions -- --ignored
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn file_actions_on_real_files() {
+        let dir = PathBuf::from(std::env::var("IMGV_FILE_TEST_DIR").expect("IMGV_FILE_TEST_DIR"));
+        let a = dir.join("imgv-test-a.png");
+        let b = dir.join("imgv-test-b.png");
+        std::fs::write(&a, b"a").unwrap();
+        std::fs::write(&b, b"b").unwrap();
+
+        // rename: refuses to replace, then renames, then a case-only change
+        assert!(rename_file(&a, "imgv-test-b.png").unwrap_err().contains("already a file"));
+        assert_eq!(std::fs::read(&b).unwrap(), b"b");
+        let c = rename_file(&a, "imgv-test-c.png").unwrap();
+        assert!(!a.exists() && std::fs::read(&c).unwrap() == b"a");
+        let upper = rename_file(&c, "IMGV-TEST-C.png").unwrap();
+        assert!(std::fs::read_dir(&dir).unwrap().any(|e| e.unwrap().file_name() == "IMGV-TEST-C.png"));
+
+        // delete to the Recycle Bin, then undo
+        trash::delete(&upper).unwrap();
+        assert!(!upper.exists());
+        restore_file(&upper).unwrap();
+        assert_eq!(std::fs::read(&upper).unwrap(), b"a");
+
+        // tidy up: the bin, not a hard delete
+        trash::delete_all([&upper, &b]).unwrap();
+    }
+
+    #[test]
+    fn rename_keeps_the_folder_and_the_file_type() {
+        let src = Path::new("shot.PNG");
+        assert!(rename_problem(src, "holiday.png").is_none());
+        assert!(rename_problem(src, "a.b.png").is_none());
+        assert!(rename_problem(src, "").is_some());
+        assert!(rename_problem(src, "   ").is_some());
+        assert!(rename_problem(src, "x.jpg").is_some());
+        assert!(rename_problem(src, "noext").is_some());
+        assert!(rename_problem(src, r"..\up.png").is_some());
+        assert!(rename_problem(src, "sub/x.png").is_some());
+        assert!(rename_problem(src, "a:b.png").is_some());
+        assert!(rename_problem(src, "trailing.png.").is_some());
+        assert!(rename_problem(src, " lead.png").is_some());
     }
 
     #[test]
@@ -686,17 +756,245 @@ async fn save_dark_copy(
 const PAGE_RECEIVES_PINCH: bool = cfg!(target_os = "windows");
 
 fn image_mime(path: &Path) -> &'static str {
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(str::to_ascii_lowercase);
-    match ext.as_deref() {
+    match ext_lower(path).as_deref() {
         Some("png") => "image/png",
         Some("jpg" | "jpeg") => "image/jpeg",
         Some("gif") => "image/gif",
         Some("webp") => "image/webp",
         Some("bmp") => "image/bmp",
+        Some("avif") => "image/avif",
+        Some("svg") => "image/svg+xml",
+        Some("tif" | "tiff") => "image/tiff",
+        Some("heic") => "image/heic",
+        Some("heif") => "image/heif",
         _ => "application/octet-stream",
+    }
+}
+
+/* ---------- TIFF and HEIC on Windows ---------- */
+
+// WebView2 cannot show TIFF or HEIC. Windows' own codecs (WIC) can: TIFF is
+// built in, HEIC needs the free "HEIF Image Extensions" from the Store (most
+// Windows 11 PCs have it). The first frame is decoded to RGBA and sent to the
+// page as a quickly-compressed PNG. macOS WebKit shows both natively.
+#[cfg(windows)]
+mod wic {
+    use std::path::Path;
+    use windows::core::HSTRING;
+    use windows::Win32::Foundation::GENERIC_READ;
+    use windows::Win32::Graphics::Imaging::*;
+    use windows::Win32::System::Com::*;
+
+    struct ComGuard(bool);
+    impl Drop for ComGuard {
+        fn drop(&mut self) {
+            if self.0 {
+                unsafe { CoUninitialize() };
+            }
+        }
+    }
+
+    pub fn decode_to_png(path: &Path) -> Result<Vec<u8>, String> {
+        let e = |e: windows::core::Error| e.message();
+        unsafe {
+            // S_OK / S_FALSE must be balanced; a thread already in another
+            // apartment (RPC_E_CHANGED_MODE) can still use COM as it is.
+            let _com = ComGuard(CoInitializeEx(None, COINIT_MULTITHREADED).is_ok());
+            let factory: IWICImagingFactory =
+                CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).map_err(e)?;
+            let decoder = factory
+                .CreateDecoderFromFilename(
+                    &HSTRING::from(path.as_os_str()),
+                    None,
+                    GENERIC_READ,
+                    WICDecodeMetadataCacheOnDemand,
+                )
+                .map_err(e)?;
+            let frame = decoder.GetFrame(0).map_err(e)?;
+            let rgba = WICConvertBitmapSource(&GUID_WICPixelFormat32bppRGBA, &frame).map_err(e)?;
+            let (mut w, mut h) = (0u32, 0u32);
+            rgba.GetSize(&mut w, &mut h).map_err(e)?;
+            let stride = w.checked_mul(4).ok_or("image too wide")?;
+            let len = (stride as usize)
+                .checked_mul(h as usize)
+                .ok_or("image too large")?;
+            let mut pixels = vec![0u8; len];
+            rgba.CopyPixels(std::ptr::null(), stride, &mut pixels).map_err(e)?;
+
+            let mut out = Vec::with_capacity(len / 3);
+            let mut enc = png::Encoder::new(&mut out, w, h);
+            enc.set_color(png::ColorType::Rgba);
+            enc.set_depth(png::BitDepth::Eight);
+            enc.set_compression(png::Compression::Fast);
+            enc.set_filter(png::FilterType::Up);
+            enc.write_header()
+                .and_then(|mut wr| wr.write_image_data(&pixels))
+                .map_err(|e| e.to_string())?;
+            Ok(out)
+        }
+    }
+}
+
+/// The bytes the page gets for an image, and their MIME type.
+fn image_bytes(path: &Path) -> Result<(Vec<u8>, &'static str), String> {
+    #[cfg(windows)]
+    if ext_lower(path).is_some_and(|x| DECODED_EXTS.contains(&x.as_str())) {
+        return wic::decode_to_png(path).map(|b| (b, "image/png"));
+    }
+    std::fs::read(path)
+        .map(|b| (b, image_mime(path)))
+        .map_err(|e| e.to_string())
+}
+
+/* ---------- file actions: delete, rename, show in folder, open with ---------- */
+
+/// Moves an opened image (or one beside it) to the Recycle Bin / Trash.
+#[tauri::command]
+async fn delete_image(path: String, grants: State<'_, Grants>) -> Result<(), String> {
+    let file = readable(&grants, &path)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        trash::delete(&file).map_err(|e| format!("could not move it to the Recycle Bin: {e}"))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Puts the most recently deleted file that lived at `file` back there.
+#[cfg(windows)]
+fn restore_file(file: &Path) -> Result<(), String> {
+    let key = path_key(file);
+    let item = trash::os_limited::list()
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .filter(|i| path_key(&i.original_path()) == key)
+        .max_by_key(|i| i.time_deleted)
+        .ok_or_else(|| "it is no longer in the Recycle Bin".to_string())?;
+    trash::os_limited::restore_all([item]).map_err(|e| match e {
+        trash::Error::RestoreCollision { .. } => "a file with that name is back in the folder".to_string(),
+        e => e.to_string(),
+    })
+}
+
+/// Undo for delete_image. Windows only (macOS has no API for it).
+#[tauri::command]
+async fn restore_image(path: String, grants: State<'_, Grants>) -> Result<(), String> {
+    let file = readable(&grants, &path)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(windows)]
+        return restore_file(&file);
+        #[cfg(not(windows))]
+        {
+            let _ = file;
+            Err("undo is not available on this system".to_string())
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Why `name` cannot be a new file name for `source`, or None if it can.
+/// The extension must stay the same: renaming does not convert the image.
+fn rename_problem(source: &Path, name: &str) -> Option<String> {
+    if name.trim().is_empty() || name.trim_end_matches('.').trim().is_empty() {
+        return Some("Type a name".into());
+    }
+    if name.chars().any(|c| matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control()) {
+        return Some(r#"A file name can't contain \ / : * ? " < > |"#.into());
+    }
+    if name.ends_with(' ') || name.ends_with('.') || name.starts_with(' ') {
+        return Some("A file name can't start with a space or end with a space or dot".into());
+    }
+    let new_ext = ext_lower(Path::new(name));
+    if new_ext.is_none() || new_ext != ext_lower(source) {
+        return Some("Keep the same file type ending".into());
+    }
+    None
+}
+
+/// Renames `source` to `new_name` in the same folder, never replacing
+/// another file. Returns the new path.
+fn rename_file(source: &Path, new_name: &str) -> Result<PathBuf, String> {
+    if let Some(problem) = rename_problem(source, new_name) {
+        return Err(problem);
+    }
+    let target = source.parent().ok_or("no parent folder")?.join(new_name);
+    let same_file = path_key(&target) == path_key(source); // case-only change
+    if target.exists() && !same_file {
+        return Err(format!("There is already a file called {new_name} here"));
+    }
+    #[cfg(windows)]
+    unsafe {
+        use windows::core::HSTRING;
+        use windows::Win32::Storage::FileSystem::{MoveFileExW, MOVE_FILE_FLAGS};
+        // No MOVEFILE_REPLACE_EXISTING: fails rather than overwrite.
+        MoveFileExW(
+            &HSTRING::from(source.as_os_str()),
+            &HSTRING::from(target.as_os_str()),
+            MOVE_FILE_FLAGS(0),
+        )
+        .map_err(|e| e.message())?;
+    }
+    #[cfg(not(windows))]
+    std::fs::rename(source, &target).map_err(|e| e.to_string())?;
+    Ok(target)
+}
+
+/// Renames an opened image within its folder (same folder and file type, so
+/// the new name is readable under the same grant).
+#[tauri::command]
+async fn rename_image(path: String, new_name: String, grants: State<'_, Grants>) -> Result<String, String> {
+    let source = readable(&grants, &path)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        rename_file(&source, &new_name).map(|p| p.to_string_lossy().into_owned())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Opens the folder in File Explorer (Finder, …) with the image selected.
+#[tauri::command]
+fn show_in_folder(path: String, grants: State<'_, Grants>) -> Result<(), String> {
+    let file = readable(&grants, &path)?;
+    let mut cmd;
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // explorer wants /select,"path" as one argument with the quotes
+        // inside; Windows paths cannot contain a quote.
+        cmd = std::process::Command::new("explorer.exe");
+        cmd.raw_arg(format!("/select,\"{}\"", file.display()));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        cmd = std::process::Command::new("open");
+        cmd.arg("-R").arg(&file);
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        cmd = std::process::Command::new("xdg-open");
+        cmd.arg(file.parent().ok_or("no parent folder")?);
+    }
+    cmd.spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// Windows' own "How do you want to open this file?" picker.
+#[tauri::command]
+fn open_with(path: String, grants: State<'_, Grants>) -> Result<(), String> {
+    let file = readable(&grants, &path)?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // OpenAs_RunDLL takes the rest of the line, unquoted, as the path.
+        std::process::Command::new("rundll32.exe")
+            .raw_arg(format!("shell32.dll,OpenAs_RunDLL {}", file.display()))
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = file;
+        Err("not available on this system".into())
     }
 }
 
@@ -716,12 +1014,16 @@ fn asset_response(uri_path: &str, grants: &Grants) -> tauri::http::Response<Vec<
     let Ok(path) = readable(grants, &raw) else {
         return status(403);
     };
-    match std::fs::read(&path) {
-        Ok(bytes) => tauri::http::Response::builder()
-            .header("Content-Type", image_mime(&path))
+    match image_bytes(&path) {
+        Ok((bytes, mime)) => tauri::http::Response::builder()
+            .header("Content-Type", mime)
             // The page draws images into a canvas for copy and "save dark
             // copy"; without this the canvas would be tainted.
             .header("Access-Control-Allow-Origin", "*")
+            // An SVG is a document that could hold scripts. Shown through
+            // <img> they never run; this also stops them if it were ever
+            // opened directly.
+            .header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:")
             .body(bytes)
             .expect("image response is valid"),
         Err(_) => status(404),
@@ -836,7 +1138,12 @@ fn main() {
             image_info,
             save_dark_copy,
             external_open_ready,
-            claim_external_open
+            claim_external_open,
+            delete_image,
+            restore_image,
+            rename_image,
+            show_in_folder,
+            open_with
         ])
         .build(tauri::generate_context!())
         .expect("failed to start Image Viewer")

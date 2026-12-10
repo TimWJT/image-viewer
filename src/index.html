@@ -65,6 +65,9 @@
     <button class="btn hide-narrow" id="btn-copy" title="Copy image (Ctrl+C)" aria-label="Copy image">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h8"/></svg>
     </button>
+    <button class="btn desktop-only" id="btn-more" title="Rename, delete, show in folder…" aria-label="File actions" aria-haspopup="menu" aria-expanded="false" aria-controls="file-menu">
+      <svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>
+    </button>
     <button class="btn" id="btn-info" title="Show image details (I)" aria-label="Show image details" aria-pressed="false">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.01"/></svg>
     </button>
@@ -97,6 +100,33 @@
   <small id="save-dark-hint">Saved next to the original as name-dark.png. The original is never changed.</small>
 </section>
 
+<div id="file-menu" role="menu" aria-label="File actions" hidden>
+  <button type="button" role="menuitem" data-act="copy"><span>Copy image</span><kbd>Ctrl C</kbd></button>
+  <button type="button" role="menuitem" data-act="copy-path" data-needs-path><span>Copy file path</span><kbd>Ctrl Shift C</kbd></button>
+  <hr>
+  <button type="button" role="menuitem" data-act="rename" data-needs-path><span>Rename image</span><kbd>F2</kbd></button>
+  <button type="button" role="menuitem" data-act="show" data-needs-path><span id="show-label">Show in folder</span></button>
+  <button type="button" role="menuitem" data-act="open-with" data-needs-path class="windows-only"><span>Open with another app</span></button>
+  <hr>
+  <button type="button" role="menuitem" data-act="delete" data-needs-path class="danger"><span id="delete-label">Move to Recycle Bin</span><kbd>Del</kbd></button>
+</div>
+
+<div id="rename" class="modal" role="dialog" aria-modal="true" aria-labelledby="rename-title" hidden>
+  <form class="modal-card" id="rename-form" novalidate>
+    <h2 id="rename-title">Rename image</h2>
+    <label class="rename-row">
+      <span class="sr-only">New name</span>
+      <input type="text" id="rename-input" spellcheck="false" autocomplete="off" aria-describedby="rename-error">
+      <span id="rename-ext"></span>
+    </label>
+    <p id="rename-error" role="alert"></p>
+    <div class="modal-actions">
+      <button type="button" class="btn labelled" id="rename-cancel">Cancel</button>
+      <button type="submit" class="btn labelled primary" id="rename-ok">Rename</button>
+    </div>
+  </form>
+</div>
+
 <div id="shell">
   <main id="stage" tabindex="0" aria-label="Image">
     <div id="frame"></div>
@@ -111,7 +141,7 @@
     <div id="empty">
       <svg class="empty-art" viewBox="0 0 120 90" aria-hidden="true"><rect x="2" y="2" width="116" height="86" rx="10" fill="none" stroke="currentColor" stroke-width="2.5" stroke-dasharray="7 6"/><circle cx="38" cy="32" r="8" fill="currentColor" opacity=".55"/><path d="M14 74l26-24 16 14 14-12 36 22" fill="none" stroke="currentColor" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/></svg>
       <h1>Drop an image here</h1>
-      <p>PNG, JPG, WebP, GIF or BMP. It stays on this computer.</p>
+      <p>PNG, JPG, WebP, GIF, BMP, AVIF, SVG, TIFF or HEIC. It stays on this computer.</p>
       <button class="btn labelled primary" id="empty-open">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
         <span>Open image</span>
@@ -144,11 +174,14 @@
         <dt><kbd>←</kbd> <kbd>→</kbd></dt><dd>Previous / next image</dd>
         <dt><kbd>Home</kbd> <kbd>End</kbd></dt><dd>First / last image in folder</dd>
         <dt><kbd>Ctrl</kbd> <kbd>O</kbd></dt><dd>Open an image</dd>
-        <dt><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>O</kbd></dt><dd class="desktop-only">Open in a new window</dd>
+        <dt class="desktop-only"><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>O</kbd></dt><dd class="desktop-only">Open in a new window</dd>
         <dt><kbd>Ctrl</kbd> <kbd>C</kbd></dt><dd>Copy image</dd>
+        <dt class="desktop-only"><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>C</kbd></dt><dd class="desktop-only">Copy file path</dd>
+        <dt class="desktop-only"><kbd>F2</kbd></dt><dd class="desktop-only">Rename image</dd>
+        <dt class="desktop-only"><kbd>Del</kbd></dt><dd class="desktop-only" id="help-delete">Move to Recycle Bin</dd>
         <dt><kbd>I</kbd></dt><dd>Show or hide details</dd>
         <dt><kbd>F11</kbd></dt><dd>Full screen</dd>
-        <dt><kbd>Ctrl</kbd> <kbd>W</kbd></dt><dd class="desktop-only">Close window</dd>
+        <dt class="desktop-only"><kbd>Ctrl</kbd> <kbd>W</kbd></dt><dd class="desktop-only">Close window</dd>
       </dl>
       <dl>
         <dt><kbd>+</kbd> <kbd>−</kbd> / wheel</dt><dd>Zoom in / out</dd>
@@ -173,7 +206,7 @@
 
 <div id="drop"><div>Drop to open</div></div>
 <div id="toast" role="status" aria-live="polite"></div>
-<input type="file" id="file-input" accept=".png,.jpg,.jpeg,.webp,.gif,.bmp,image/png,image/jpeg,image/webp,image/gif,image/bmp" multiple hidden>
+<input type="file" id="file-input" accept=".png,.jpg,.jpeg,.webp,.gif,.bmp,.avif,.svg,.tif,.tiff,.heic,.heif,image/*" multiple hidden>
 
 <script>/*__JS__*/</script>
 </body>

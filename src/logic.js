@@ -1,11 +1,33 @@
 /* Pure logic: no DOM, no Tauri. Everything here is unit-tested in tests/. */
 
 /* ---------- files ---------- */
-export const IMAGE_EXTS = ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'];
+export const IMAGE_EXTS = ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'avif', 'svg', 'tif', 'tiff', 'heic', 'heif'];
 
 const FORMAT_NAMES = {
   png: 'PNG', jpg: 'JPEG', jpeg: 'JPEG', webp: 'WebP', gif: 'GIF', bmp: 'BMP',
+  avif: 'AVIF', svg: 'SVG', tif: 'TIFF', tiff: 'TIFF', heic: 'HEIC', heif: 'HEIF',
 };
+
+/** Formats a plain browser cannot show; the desktop app decodes them itself. */
+export function needsDesktopDecoder(name) {
+  return ['tif', 'tiff', 'heic', 'heif'].includes(extOf(name));
+}
+
+/** "photo.final.JPG" -> { stem: "photo.final", ext: ".JPG" } (ext keeps its case). */
+export function splitName(name) {
+  const base = baseName(name);
+  const dot = base.lastIndexOf('.');
+  return dot > 0 ? { stem: base.slice(0, dot), ext: base.slice(dot) } : { stem: base, ext: '' };
+}
+
+/** Why `stem` cannot be a file name, or '' if it can. Rust checks again. */
+export function nameProblem(stem) {
+  const s = String(stem);
+  if (!s.trim()) return 'Type a name';
+  if (/[\\/:*?"<>|\u0000-\u001f]/.test(s)) return 'A file name can\'t contain \\ / : * ? " < > |';
+  if (/^ | $|\.$/.test(s)) return 'A file name can\'t start with a space or end with a space or dot';
+  return '';
+}
 
 /** Lower-case extension without the dot, or '' if there is none. */
 export function extOf(name) {
@@ -20,7 +42,7 @@ export function isImageName(name) {
 
 /** Formats that can carry transparency, so they get the checkerboard. */
 export function mayHaveAlpha(name) {
-  return ['png', 'webp', 'gif'].includes(extOf(name));
+  return ['png', 'webp', 'gif', 'avif', 'svg', 'tif', 'tiff', 'heic', 'heif'].includes(extOf(name));
 }
 
 export function formatName(name) {

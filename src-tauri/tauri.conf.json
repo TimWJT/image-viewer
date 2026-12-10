@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Image Viewer",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "identifier": "com.imageviewer.desktop",
   "build": {
     "frontendDist": "../dist",
@@ -42,7 +42,7 @@
       "icons/icon.ico"
     ],
     "shortDescription": "A fast image viewer with a dark mode for images",
-    "longDescription": "Opens PNG, JPG, WebP, GIF and BMP images, steps through the folder with the arrow keys, zooms and pans smoothly, and can turn a bright screenshot or document into a dark version.",
+    "longDescription": "Opens PNG, JPG, WebP, GIF, BMP, AVIF, SVG, TIFF and HEIC images, steps through the folder with the arrow keys, zooms and pans smoothly, and can turn a bright screenshot or document into a dark version.",
     "category": "Utility",
     "copyright": "© 2026 Tim Wang",
     "licenseFile": "../LICENSE",
@@ -83,6 +83,44 @@
         "description": "GIF Image",
         "role": "Viewer",
         "mimeType": "image/gif"
+      },
+      {
+        "ext": [
+          "avif"
+        ],
+        "name": "AVIF Image",
+        "description": "AVIF Image",
+        "role": "Viewer",
+        "mimeType": "image/avif"
+      },
+      {
+        "ext": [
+          "svg"
+        ],
+        "name": "SVG Image",
+        "description": "SVG Image",
+        "role": "Viewer",
+        "mimeType": "image/svg+xml"
+      },
+      {
+        "ext": [
+          "tif",
+          "tiff"
+        ],
+        "name": "TIFF Image",
+        "description": "TIFF Image",
+        "role": "Viewer",
+        "mimeType": "image/tiff"
+      },
+      {
+        "ext": [
+          "heic",
+          "heif"
+        ],
+        "name": "HEIC Image",
+        "description": "HEIC Image",
+        "role": "Viewer",
+        "mimeType": "image/heic"
       },
       {
         "ext": [

@@ -19,11 +19,11 @@ const html = read('src/index.html');
 const mainJs = read('src/main.js');
 const mainRs = read('src-tauri/src/main.rs');
 
-const EXTS = ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'];
+const EXTS = ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'avif', 'svg', 'tif', 'tiff', 'heic', 'heif'];
 
 test('version is the same everywhere', () => {
   const cargoVersion = cargo.match(/^version\s*=\s*"([^"]+)"/m)[1];
-  assert.equal(pkg.version, '1.0.1');
+  assert.equal(pkg.version, '1.1.0');
   assert.equal(conf.version, pkg.version);
   assert.equal(cargoVersion, pkg.version);
 });
@@ -54,7 +54,10 @@ test('file associations, NSIS registration, the dialog filter and Rust agree on 
     assert.match(nsis, new RegExp(`FileAssociations" "\\.${e}"`), `NSIS FileAssociations .${e}`);
     assert.match(html, new RegExp(`\\.${e}[,"]`), `file input accepts .${e}`);
   }
-  assert.match(mainRs, /const IMAGE_EXTS: \[&str; 6\] = \["png", "jpg", "jpeg", "webp", "gif", "bmp"\]/);
+  const rsExts = mainRs.match(/const IMAGE_EXTS: \[&str; (\d+)\] = \[([^\]]+)\]/);
+  assert.ok(rsExts, 'IMAGE_EXTS in main.rs');
+  assert.deepEqual([...rsExts[2].matchAll(/"(\w+)"/g)].map((m) => m[1]).sort(), [...EXTS].sort());
+  assert.equal(Number(rsExts[1]), EXTS.length);
 });
 
 test('CSP only runs scripts from the app itself', () => {

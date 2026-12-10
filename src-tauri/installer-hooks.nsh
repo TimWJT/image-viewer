@@ -27,6 +27,12 @@
   WriteRegStr SHCTX "Software\Classes\Applications\${MAINBINARYNAME}.exe\SupportedTypes" ".webp" ""
   WriteRegStr SHCTX "Software\Classes\Applications\${MAINBINARYNAME}.exe\SupportedTypes" ".gif" ""
   WriteRegStr SHCTX "Software\Classes\Applications\${MAINBINARYNAME}.exe\SupportedTypes" ".bmp" ""
+  WriteRegStr SHCTX "Software\Classes\Applications\${MAINBINARYNAME}.exe\SupportedTypes" ".avif" ""
+  WriteRegStr SHCTX "Software\Classes\Applications\${MAINBINARYNAME}.exe\SupportedTypes" ".svg" ""
+  WriteRegStr SHCTX "Software\Classes\Applications\${MAINBINARYNAME}.exe\SupportedTypes" ".tif" ""
+  WriteRegStr SHCTX "Software\Classes\Applications\${MAINBINARYNAME}.exe\SupportedTypes" ".tiff" ""
+  WriteRegStr SHCTX "Software\Classes\Applications\${MAINBINARYNAME}.exe\SupportedTypes" ".heic" ""
+  WriteRegStr SHCTX "Software\Classes\Applications\${MAINBINARYNAME}.exe\SupportedTypes" ".heif" ""
 
   ; --- capabilities: puts us in Settings > Apps > Default apps ---
   WriteRegStr SHCTX "Software\${PRODUCTNAME}\Capabilities" \
@@ -39,6 +45,12 @@
   WriteRegStr SHCTX "Software\${PRODUCTNAME}\Capabilities\FileAssociations" ".webp" "WebP Image"
   WriteRegStr SHCTX "Software\${PRODUCTNAME}\Capabilities\FileAssociations" ".gif" "GIF Image"
   WriteRegStr SHCTX "Software\${PRODUCTNAME}\Capabilities\FileAssociations" ".bmp" "Bitmap Image"
+  WriteRegStr SHCTX "Software\${PRODUCTNAME}\Capabilities\FileAssociations" ".avif" "AVIF Image"
+  WriteRegStr SHCTX "Software\${PRODUCTNAME}\Capabilities\FileAssociations" ".svg" "SVG Image"
+  WriteRegStr SHCTX "Software\${PRODUCTNAME}\Capabilities\FileAssociations" ".tif" "TIFF Image"
+  WriteRegStr SHCTX "Software\${PRODUCTNAME}\Capabilities\FileAssociations" ".tiff" "TIFF Image"
+  WriteRegStr SHCTX "Software\${PRODUCTNAME}\Capabilities\FileAssociations" ".heic" "HEIC Image"
+  WriteRegStr SHCTX "Software\${PRODUCTNAME}\Capabilities\FileAssociations" ".heif" "HEIF Image"
   WriteRegStr SHCTX "Software\RegisteredApplications" \
     "${PRODUCTNAME}" "Software\${PRODUCTNAME}\Capabilities"
 

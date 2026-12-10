@@ -1,8 +1,8 @@
 # Image Viewer
 
-A fast image **viewer** for PNG, JPG, WebP, GIF and BMP, with a **dark mode for images**: one key (`D`) turns a bright screenshot, document or white-background diagram into a dark version, without touching the file.
+A fast image **viewer** for PNG, JPG, WebP, GIF, BMP, AVIF, SVG, TIFF and HEIC, with a **dark mode for images**: one key (`D`) turns a bright screenshot, document or white-background diagram into a dark version, without touching the file.
 
-Not an editor, not a library, not a cloud album. Your files never leave the machine and the app makes no network requests.
+Not an editor, not a library, not a cloud album. It can rename an image or move it to the Recycle Bin, and nothing more. Your files never leave the machine and the app makes no network requests.
 
 ## Download
 
@@ -41,7 +41,9 @@ Installers land in `src-tauri/target/release/bundle/`. `npm run app:dev` runs it
 | **Dark mode** | **Smart invert** flips light and dark but keeps colours (CSS `invert() hue-rotate(180deg)`), so blue links stay blue. **Dimming** turns the brightness down, for photos. A strength slider sets how dark. On/off lasts for the session; mode and strength are remembered. |
 | **Save dark copy** | `Ctrl`+`S` writes `name-dark.png` next to the original (then `-dark-2`, …). Never overwrites anything. |
 | **Details** | `I` shows dimensions, megapixels, file size, format, date and folder position. |
-| **Copy** | `Ctrl`+`C` copies the image as shown (dark if dark mode is on). |
+| **Copy** | `Ctrl`+`C` copies the image as shown (dark if dark mode is on). `Ctrl`+`Shift`+`C` copies the file path. |
+| **File actions** | The `⋯` button or a right-click on the image: rename (`F2`), move to the Recycle Bin (`Del`, with **Undo** on Windows), show in folder, open with another app (Windows), copy path. Renaming keeps the file type and never replaces another file. |
+| **Formats** | PNG, JPEG, WebP, GIF, BMP, AVIF and SVG everywhere. TIFF and HEIC on Windows (decoded by Windows itself; HEIC needs the free *HEIF Image Extensions* from the Microsoft Store, already on most Windows 11 PCs) and on macOS. Only the first page of a multi-page TIFF shows. |
 | **Other** | Transparency checkerboard for PNG/WebP/GIF, full screen (`F11`), shortcuts list (`?`), multiple windows (`Ctrl`+`Shift`+`O`). The app follows the system light/dark theme. |
 
 ## Keyboard
@@ -55,11 +57,12 @@ Press `?` in the app for the full list.
 | `R` / `Shift` `R`, `H` / `V` | Rotate right / left, flip |
 | `D` / `Shift` `D` / `[` `]` | Dark mode on/off, switch mode, weaker / stronger |
 | `Ctrl` `S` / `Ctrl` `C` | Save dark copy, copy image |
+| `Del` / `F2` / `Ctrl` `Shift` `C` | Move to Recycle Bin, rename, copy file path |
 | `I` / `F11` / `?` / `Esc` | Details, full screen, shortcuts, close |
 
 ## Security
 
-The page has no filesystem, dialog, shell or updater permission (`src-tauri/capabilities/default.json`, CSP `script-src 'self'`). Rust runs the open dialog and receives drops and "Open with" files itself, and only then grants that image's folder. The app's `asset` scheme serves only images in granted folders, checked before the disk is touched, and the only write is a new `-dark.png` in such a folder.
+The page has no filesystem, dialog, shell or updater permission (`src-tauri/capabilities/default.json`, CSP `script-src 'self'`). Rust runs the open dialog and receives drops and "Open with" files itself, and only then grants that image's folder. The app's `asset` scheme serves only images in granted folders, checked before the disk is touched, and the only changes to disk are a new `-dark.png`, a rename within the same folder (same file type, never over another file), and moving an image to the Recycle Bin. TIFF and HEIC are decoded by Windows' own codecs and passed to the page as PNG. SVGs are shown through `<img>`, where their scripts never run, and are served with a CSP that blocks them anyway.
 
 ## Design
 

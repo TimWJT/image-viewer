@@ -1,6 +1,6 @@
 [package]
 name = "image-viewer"
-version = "1.0.1"
+version = "1.1.0"
 description = "A fast image viewer with a dark mode for images"
 authors = ["Tim"]
 edition = "2021"
@@ -24,6 +24,8 @@ serde = { version = "1", features = ["derive"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-single-instance = "2"
 tauri-plugin-window-state = "2"
+# "Move to Recycle Bin" (Trash on macOS), and Undo on Windows.
+trash = "5"
 
 [profile.release]
 opt-level = "s"
@@ -31,3 +33,11 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = true
+
+# Windows only: TIFF and HEIC are decoded by Windows' own image codecs (WIC)
+# and handed to the page as PNG, since WebView2 cannot show them. Rename uses
+# MoveFileExW so it can never replace an existing file. 0.62 is the version
+# `trash` already pulls in.
+[target."cfg(windows)".dependencies]
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Imaging", "Win32_System_Com", "Win32_Storage_FileSystem"] }
+png = "0.17"

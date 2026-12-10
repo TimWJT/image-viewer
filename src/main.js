@@ -7,13 +7,20 @@ import {
   stepIndex, neighbourIndexes, clampScale, rotatedSize, fitScale, stepScale, wheelFactor,
   zoomAround, clampOffset, renderingFor, percentLabel, normaliseRotation, orientationTransform,
   DARK_MODES, DARK_DEFAULTS, clampStrength, darkFilter, darkPixelTransform, darkCopyName,
-  formatBytes, megapixels, snapPx, canvasFits,
+  formatBytes, megapixels, snapPx, canvasFits, needsDesktopDecoder, splitName, nameProblem,
 } from './logic.js';
 
 const root = document.documentElement;
 const $ = (s) => document.querySelector(s);
 const IS_TAURI = typeof window !== 'undefined' && !!window.__TAURI_INTERNALS__;
 const IS_WINDOWS = /win/i.test(`${navigator.userAgent || ''} ${navigator.platform || ''}`);
+const IS_MAC = /mac/i.test(`${navigator.userAgent || ''} ${navigator.platform || ''}`);
+// Where a deleted image goes, in the words the system uses.
+const TRASH = IS_WINDOWS ? 'Recycle Bin' : 'Trash';
+// Putting a file back from the bin is only possible on Windows.
+const CAN_UNDO_DELETE = IS_TAURI && IS_WINDOWS;
+root.toggleAttribute('data-desktop', IS_TAURI);
+root.toggleAttribute('data-windows', IS_TAURI && IS_WINDOWS);
 
 const els = {
   stage: $('#stage'),
@@ -39,6 +46,14 @@ const els = {
   drop: $('#drop'),
   toast: $('#toast'),
   fileInput: $('#file-input'),
+  more: $('#btn-more'),
+  menu: $('#file-menu'),
+  rename: $('#rename'),
+  renameForm: $('#rename-form'),
+  renameInput: $('#rename-input'),
+  renameExt: $('#rename-ext'),
+  renameError: $('#rename-error'),
+  renameOk: $('#rename-ok'),
 };
 
 /* ---------- storage (every access guarded: storage can be blocked) ---------- */
@@ -56,11 +71,23 @@ const prefs = makeStore('localStorage');
 
 /* ---------- toast ---------- */
 let toastTimer = 0;
-function toast(msg) {
-  els.toast.textContent = msg;
+/** A short message; `action` ({ label, run }) adds a button such as Undo and keeps it up longer. */
+function toast(msg, action) {
+  const text = document.createElement('span');
+  text.textContent = msg;
+  const parts = [text];
+  if (action) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = action.label;
+    b.addEventListener('click', () => { els.toast.classList.remove('on'); action.run(); });
+    parts.push(b);
+  }
+  els.toast.replaceChildren(...parts);
+  els.toast.classList.toggle('has-action', !!action);
   els.toast.classList.add('on');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => els.toast.classList.remove('on'), 2200);
+  toastTimer = setTimeout(() => els.toast.classList.remove('on'), action ? 7000 : 2200);
 }
 
 /* ---------- the list of images (the folder) ---------- */
@@ -157,7 +184,9 @@ function boxSize() {
 function currentFitScale() {
   const { w, h } = boxSize();
   const v = viewSize();
-  return fitScale(w, h, v.w, v.h, { pad: FIT_PAD });
+  // A vector image stays sharp at any size, so it may grow to fill the window.
+  const vector = extOf(list[index]?.name || '') === 'svg';
+  return fitScale(w, h, v.w, v.h, { pad: FIT_PAD, upscale: vector });
 }
 
 function layout() {
@@ -279,9 +308,23 @@ function setLoading(on) {
 
 function showEmpty() {
   setLoading(false);
+  if (img) { img.remove(); img = null; }
+  els.frame.style.width = els.frame.style.height = '0px';
   els.empty.hidden = false;
   els.error.hidden = true;
   root.removeAttribute('data-has-image');
+}
+
+function errorMessage(name) {
+  const fmt = formatName(name);
+  if (needsDesktopDecoder(name) && !IS_TAURI) {
+    return `A browser can't show ${fmt} images. The desktop app can.`;
+  }
+  if (IS_TAURI && IS_WINDOWS && /^hei[cf]$/.test(extOf(name))) {
+    return `${name} could not be read. If no ${fmt} photo opens, install "HEIF Image Extensions" ` +
+      `and "HEVC Video Extensions" from the Microsoft Store, then try again.`;
+  }
+  return `${name} could not be read. It may be damaged, moved, or not really a ${fmt}.`;
 }
 
 function showError(entry) {
@@ -289,7 +332,7 @@ function showError(entry) {
   els.frame.style.width = els.frame.style.height = '0px';
   els.empty.hidden = true;
   els.error.hidden = false;
-  els.errorText.textContent = `${entry.name} could not be read. It may be damaged, moved, or not really a ${formatName(entry.name)}.`;
+  els.errorText.textContent = errorMessage(entry.name);
   root.removeAttribute('data-has-image');
 }
 
@@ -315,6 +358,10 @@ async function show(i) {
   img = next;
   natW = img.naturalWidth;
   natH = img.naturalHeight;
+  if (!natW || !natH) {
+    // An SVG with no width/height of its own: show it at a sensible size.
+    natW = natH = 1024;
+  }
   rotation = 0;
   flipH = flipV = false;
   els.frame.classList.toggle('alpha', mayHaveAlpha(entry.name));
@@ -374,7 +421,7 @@ async function openPath(path) {
 /** Browser build: files from the picker or a drop. Several files form the list. */
 function openFiles(files) {
   const images = [...files].filter((f) => isImageName(f.name) || /^image\//.test(f.type));
-  if (!images.length) { toast('That is not a PNG, JPG, WebP, GIF or BMP image'); return; }
+  if (!images.length) { toast('That is not an image this app can open'); return; }
   ++listToken;
   const entries = images
     .map((file) => ({ file, name: file.name }))
@@ -478,6 +525,7 @@ function toggleDarkPanel(force) {
   els.darkPanel.hidden = !open;
   els.darkOptions.setAttribute('aria-expanded', String(open));
   if (open) {
+    closeMenu();
     const r = $('#dark-group').getBoundingClientRect();
     const w = els.darkPanel.offsetWidth;
     els.darkPanel.style.left = Math.max(8, Math.min(window.innerWidth - w - 8, r.right - w)) + 'px';
@@ -596,6 +644,171 @@ async function refreshFolder() {
     updateInfo();
   } catch {}
 }
+
+/* ---------- file actions: delete, rename, show in folder, open with, copy path ---------- */
+// Desktop only: they act on the file on disk, so a pasted or browser image
+// (no path) cannot use them.
+function currentFile() {
+  const entry = list[index];
+  return IS_TAURI && img && entry?.path ? entry : null;
+}
+
+/** Take `entry` out of the list and show its neighbour (the next one, or the new last). */
+function removeFromList(entry) {
+  const at = list.indexOf(entry);
+  if (at < 0) return;
+  cache.delete(srcOf(entry));
+  list = list.filter((e) => e !== entry);
+  if (!list.length) {
+    index = -1;
+    showEmpty();
+    updateTitle();
+    updateInfo();
+    return;
+  }
+  show(Math.min(at, list.length - 1));
+}
+
+let deleting = false;
+async function deleteCurrent() {
+  const entry = currentFile();
+  if (!entry || deleting) return;
+  deleting = true;
+  try {
+    await invoke('delete_image', { path: entry.path });
+  } catch {
+    toast(`Could not move ${entry.name} to the ${TRASH}`);
+    return;
+  } finally {
+    deleting = false;
+  }
+  removeFromList(entry);
+  toast(`Moved ${entry.name} to the ${TRASH}`,
+    CAN_UNDO_DELETE ? { label: 'Undo', run: () => undoDelete(entry) } : null);
+}
+
+async function undoDelete(entry) {
+  try {
+    await invoke('restore_image', { path: entry.path });
+  } catch (e) {
+    toast(`Could not put ${entry.name} back: ${e}`);
+    return;
+  }
+  await openPath(entry.path);
+  toast(`Put back ${entry.name}`);
+}
+
+/* rename dialog */
+let renaming = null;
+function renameOpen() { return !els.rename.hidden; }
+
+function openRename() {
+  const entry = currentFile();
+  if (!entry) return;
+  closeMenu();
+  renaming = entry;
+  const { stem, ext } = splitName(entry.name);
+  els.renameInput.value = stem;
+  els.renameExt.textContent = ext;
+  els.renameError.textContent = '';
+  els.rename.hidden = false;
+  els.renameInput.focus();
+  els.renameInput.select();
+}
+
+function closeRename() {
+  els.rename.hidden = true;
+  renaming = null;
+  els.stage.focus({ preventScroll: true });
+}
+
+async function submitRename() {
+  const entry = renaming;
+  if (!entry) return;
+  const stem = els.renameInput.value;
+  const problem = nameProblem(stem);
+  if (problem) { els.renameError.textContent = problem; return; }
+  const newName = stem + els.renameExt.textContent;
+  if (newName === entry.name) { closeRename(); return; }
+  els.renameOk.disabled = true;
+  try {
+    const newPath = await invoke('rename_image', { path: entry.path, newName });
+    // Same image, new name: update the entry in place so nothing reloads.
+    cache.delete(srcOf(entry));
+    entry.path = newPath;
+    entry.name = baseName(newPath);
+    closeRename();
+    updateTitle();
+    updateInfo();
+    refreshFolder(); // re-sort: the new name may belong elsewhere in the folder
+    toast(`Renamed to ${entry.name}`);
+  } catch (e) {
+    els.renameError.textContent = String(e);
+  } finally {
+    els.renameOk.disabled = false;
+  }
+}
+
+async function showInFolder() {
+  const entry = currentFile();
+  if (!entry) return;
+  try { await invoke('show_in_folder', { path: entry.path }); } catch { toast('Could not open the folder'); }
+}
+
+async function openWithOther() {
+  const entry = currentFile();
+  if (!entry || !IS_WINDOWS) return;
+  try { await invoke('open_with', { path: entry.path }); } catch { toast('Could not show the list of apps'); }
+}
+
+async function copyPath() {
+  const entry = currentFile();
+  if (!entry) return;
+  try {
+    await navigator.clipboard.writeText(entry.path);
+    toast('Copied the file path');
+  } catch { toast('Could not copy the file path'); }
+}
+
+/* the menu: toolbar … button, or right-click on the image */
+function menuOpen() { return !els.menu.hidden; }
+function menuItems() { return [...els.menu.querySelectorAll('button:not(:disabled)')].filter((b) => b.offsetParent); }
+
+function openMenu(x, y, fromKeyboard) {
+  if (!img) return;
+  toggleDarkPanel(false);
+  const hasPath = !!currentFile();
+  for (const b of els.menu.querySelectorAll('[data-needs-path]')) b.disabled = !hasPath;
+  els.menu.hidden = false;
+  els.more.setAttribute('aria-expanded', 'true');
+  const w = els.menu.offsetWidth;
+  const h = els.menu.offsetHeight;
+  els.menu.style.left = Math.max(8, Math.min(window.innerWidth - w - 8, x)) + 'px';
+  els.menu.style.top = Math.max(8, Math.min(window.innerHeight - h - 8, y)) + 'px';
+  if (fromKeyboard) menuItems()[0]?.focus();
+}
+
+function openMenuFromButton(fromKeyboard) {
+  if (!img) return;
+  const r = els.more.getBoundingClientRect();
+  els.menu.hidden = false; // measure
+  openMenu(r.right - els.menu.offsetWidth, r.bottom + 6, fromKeyboard);
+}
+
+function closeMenu() {
+  if (!menuOpen()) return;
+  els.menu.hidden = true;
+  els.more.setAttribute('aria-expanded', 'false');
+}
+
+const MENU_ACTIONS = {
+  'copy': () => copyImage(),
+  'copy-path': copyPath,
+  'rename': openRename,
+  'show': showInFolder,
+  'open-with': openWithOther,
+  'delete': deleteCurrent,
+};
 
 /* ---------- details panel ---------- */
 let infoToken = 0;
@@ -781,6 +994,7 @@ window.addEventListener('wheel', (e) => { if (e.ctrlKey) e.preventDefault(); }, 
 new ResizeObserver(() => {
   if (img) (fitMode ? fitToWindow() : layout());
   if (darkPanelOpen()) toggleDarkPanel(true); // keep it under its button
+  closeMenu();
 }).observe(els.stage);
 
 // Moving the window to a screen with other scaling changes what 100% means.
@@ -804,6 +1018,36 @@ function inTextEntry(target) {
 window.addEventListener('keydown', (e) => {
   const mod = e.ctrlKey || e.metaKey;
   const key = e.key;
+
+  // The rename box owns the keyboard while it is open.
+  if (renameOpen()) {
+    if (key === 'Escape') { e.preventDefault(); closeRename(); }
+    return;
+  }
+
+  if (menuOpen()) {
+    const items = menuItems();
+    const at = items.indexOf(document.activeElement);
+    if (key === 'Escape' || key === 'Tab') {
+      e.preventDefault();
+      closeMenu();
+      els.stage.focus({ preventScroll: true });
+      return;
+    }
+    if (key === 'ArrowDown' || key === 'ArrowUp') {
+      e.preventDefault();
+      const d = key === 'ArrowDown' ? 1 : -1;
+      items[(at + d + items.length) % items.length]?.focus();
+      return;
+    }
+    if (key === 'Home' || key === 'End') {
+      e.preventDefault();
+      (key === 'Home' ? items[0] : items[items.length - 1])?.focus();
+      return;
+    }
+    if (key === 'Enter' || key === ' ') return; // the focused item's own click
+    closeMenu(); // any other key closes the menu and does its usual job
+  }
 
   if (key === 'Escape') {
     if (helpOpen()) { toggleHelp(false); e.preventDefault(); return; }
@@ -831,6 +1075,7 @@ window.addEventListener('keydown', (e) => {
     const k = key.toLowerCase();
     if (k === 'o') { e.preventDefault(); e.shiftKey ? openInNewWindow() : openViaPicker(); return; }
     if (k === 's') { e.preventDefault(); saveDarkCopy(); return; }
+    if (k === 'c' && e.shiftKey) { e.preventDefault(); copyPath(); return; }
     if (k === 'c' && !String(window.getSelection?.() || '')) { e.preventDefault(); copyImage(); return; }
     if (k === 'w' && IS_TAURI) { e.preventDefault(); getCurrentWindow().close().catch(() => {}); return; }
     if (key === '=' || key === '+') { e.preventDefault(); zoomStep(1); return; }
@@ -861,6 +1106,9 @@ window.addEventListener('keydown', (e) => {
     case '[': nudgeStrength(-5); break;
     case ']': nudgeStrength(5); break;
     case 'i': case 'I': toggleInfo(); break;
+    case 'Delete': deleteCurrent(); break;
+    case 'F2': openRename(); break;
+    case 'ContextMenu': openMenuFromButton(true); break;
     case '?': toggleHelp(true); break;
     case 'f': case 'F': toggleFullscreen(); break;
     default: return;
@@ -888,7 +1136,7 @@ if (IS_TAURI) {
     els.drop.classList.remove('on');
     const first = (e.payload || [])[0];
     if (first) openPath(first);
-    else toast('That is not a PNG, JPG, WebP, GIF or BMP image');
+    else toast('That is not an image this app can open');
   }, { target: { kind: 'WebviewWindow', label: getCurrentWindow().label } });
 } else {
   window.addEventListener('dragenter', (e) => { e.preventDefault(); dragDepth++; els.drop.classList.add('on'); });
@@ -942,6 +1190,36 @@ els.darkStrength.addEventListener('input', () => {
   applyDark();
 });
 $('#btn-save-dark').addEventListener('click', saveDarkCopy);
+
+// File actions menu
+$('#delete-label').textContent = `Move to ${TRASH}`;
+$('#help-delete').textContent = `Move to ${TRASH}`;
+if (IS_MAC) $('#show-label').textContent = 'Show in Finder';
+els.more.addEventListener('click', (e) => {
+  e.stopPropagation();
+  if (menuOpen()) closeMenu();
+  else openMenuFromButton(e.detail === 0); // detail 0: Enter/Space, not a mouse click
+});
+els.menu.addEventListener('click', (e) => {
+  e.stopPropagation();
+  const b = e.target.closest('button[data-act]');
+  if (!b || b.disabled) return;
+  closeMenu();
+  MENU_ACTIONS[b.dataset.act]?.();
+});
+document.addEventListener('click', closeMenu);
+window.addEventListener('blur', closeMenu);
+els.stage.addEventListener('contextmenu', (e) => {
+  if (!IS_TAURI || !img) return; // the browser keeps its own menu
+  e.preventDefault();
+  openMenu(e.clientX, e.clientY, false);
+});
+
+// Rename dialog
+els.renameForm.addEventListener('submit', (e) => { e.preventDefault(); submitRename(); });
+$('#rename-cancel').addEventListener('click', closeRename);
+els.rename.addEventListener('click', (e) => { if (e.target === els.rename) closeRename(); });
+els.renameInput.addEventListener('input', () => { els.renameError.textContent = ''; });
 $('#btn-copy').addEventListener('click', copyImage);
 els.infoBtn.addEventListener('click', () => toggleInfo());
 $('#btn-help').addEventListener('click', () => toggleHelp(true));
