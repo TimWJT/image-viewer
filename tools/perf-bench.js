@@ -4,7 +4,7 @@
   const shownAtWall = { v: 0 };
   const raf = () => new Promise((r) => requestAnimationFrame(r));
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  const frameImg = () => document.querySelector('#frame img');
+  const frameImg = () => document.querySelector('#frame > img:last-child, #frame > canvas:last-child');
   const stage = document.querySelector('#stage');
   const title = () => document.querySelector('#title-name').textContent;
   const stats = (a) => {
@@ -19,7 +19,7 @@
   async function waitShown(prev, name, timeout = 30000) {
     const t0 = performance.now();
     while (performance.now() - t0 < timeout) {
-      if (visible(prev) && (!name || title() === name) && frameImg().getAttribute('src')) { await raf(); await raf(); return performance.now(); }
+      if (visible(prev) && (!name || title() === name) && (frameImg().getAttribute('src') || frameImg().tagName === 'CANVAS')) { await raf(); await raf(); return performance.now(); }
       await raf();
     }
     return NaN;
@@ -31,10 +31,12 @@
     res.shownWallMs = Date.now();
     res.firstShownPerfMs = +performance.now().toFixed(0);
     res.first = title();
-    res.firstKind = frameImg().src.slice(0, 5);
+    res.firstKind = frameImg().tagName === 'CANVAS' ? 'preview' : 'full';
+    { const t0 = performance.now(); while (frameImg().tagName !== 'IMG' && performance.now() - t0 < 5000) await raf(); }
+    res.fullShownPerfMs = +performance.now().toFixed(0);
     await sleep(1500);
-    res.laterKind = frameImg().src.slice(0, 5);
-    res.imgsOnStage = document.querySelectorAll('#frame img').length;
+    res.laterKind = frameImg().tagName === 'CANVAS' ? 'preview' : 'full';
+    res.imgsOnStage = document.querySelectorAll('#frame > img, #frame > canvas').length;
     res.timeOrigin = Math.round(performance.timeOrigin);
     const nav = performance.getEntriesByType('navigation')[0];
     if (nav) res.nav = { responseEnd: Math.round(nav.responseEnd), dcl: Math.round(nav.domContentLoadedEventEnd) };

@@ -30,6 +30,8 @@ const IMAGE_EXTS: [&str; 12] = [
 #[cfg(windows)]
 const DECODED_EXTS: [&str; 4] = ["tif", "tiff", "heic", "heif"];
 
+mod embedded;
+
 fn ext_lower(p: &Path) -> Option<String> {
     p.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase)
 }
@@ -1056,11 +1058,12 @@ mod wic {
     }
 }
 
-/// A quick window-sized copy of a big TIFF or HEIC (see `wic::preview`):
+/// A quick copy of a big image to show while the page decodes the full one:
 /// 8 bytes of the full image's width and height (little-endian u32s), then the
-/// encoded copy. Empty when there is none: the image is small, it is not a
-/// TIFF or HEIC, or this is not Windows. (A JPEG preview was tried and saved
-/// nothing: the page decodes a JPEG about as fast as Windows does.)
+/// encoded copy. A JPEG gives the small copy stored inside it (`embedded`);
+/// a TIFF or HEIC a window-sized one made by Windows (`wic::preview`). Empty
+/// when there is none. (Decoding a JPEG preview with Windows was tried and
+/// saved nothing: the page decodes a JPEG about as fast as Windows does.)
 #[tauri::command]
 async fn preview_image(
     path: String,
@@ -1070,6 +1073,13 @@ async fn preview_image(
 ) -> Result<tauri::ipc::Response, String> {
     let file = readable(&grants, &path)?;
     tauri::async_runtime::spawn_blocking(move || {
+        if ext_lower(&file).is_some_and(|x| x == "jpg" || x == "jpeg") {
+            let out = match embedded::jpeg_preview(&file) {
+                Some(p) => [&p.width.to_le_bytes()[..], &p.height.to_le_bytes(), &p.bytes].concat(),
+                None => Vec::new(),
+            };
+            return Ok(tauri::ipc::Response::new(out));
+        }
         #[cfg(windows)]
         {
             if !ext_lower(&file).is_some_and(|x| DECODED_EXTS.contains(&x.as_str())) {

@@ -175,22 +175,31 @@ function preloadNeighbours() {
   }
 }
 
-/* ---------- quick previews of big TIFF and HEIC images (Windows desktop) ---------- */
-// A TIFF or HEIC is converted in Rust before the page can show it, which for a
-// big one takes a few hundred ms. Rust can hand over a window-sized copy far
-// sooner (preview_image in main.rs). It shows at once, and the full image
-// replaces it as soon as that is ready, for zooming in and for copies.
+/* ---------- quick previews of big photos (desktop) ---------- */
+// A big JPEG takes the page 100–350 ms to decode, and a TIFF or HEIC is
+// converted in Rust first. Rust hands over a small copy far sooner
+// (preview_image in main.rs): for a JPEG the one stored inside it, for a TIFF
+// or HEIC a window-sized one (Windows only). It shows at once, and the full
+// image replaces it as soon as that is ready, for zooming in and for copies.
 const PREVIEW_MAX = 12;
-const previews = new Map(); // path -> Promise<{ img, w, h, url } | null>
+const previews = new Map(); // path -> Promise<{ img: <canvas>, w, h } | null>
 
 function canPreview(entry) {
-  return IS_TAURI && IS_WINDOWS && !!entry?.path && needsDesktopDecoder(entry.name);
+  if (!IS_TAURI || !entry?.path) return false;
+  const ext = extOf(entry.name);
+  return ext === 'jpg' || ext === 'jpeg' || (IS_WINDOWS && needsDesktopDecoder(entry.name));
 }
 
 function loadPreview(entry) {
   const key = entry.path;
   let p = previews.get(key);
   if (p) return p;
+  const early = window.__imgvEarlyPreview;
+  window.__imgvEarlyPreview = null;
+  if (early && early.path === key) {
+    previews.set(key, early.p);
+    return early.p;
+  }
   // Sized for the window as it is; a bigger window shows it slightly soft
   // until the full image arrives a moment later.
   const r = dpr();
@@ -199,25 +208,11 @@ function loadPreview(entry) {
     path: key,
     maxW: Math.round(Math.max(320, v.w - 2 * FIT_PAD) * r),
     maxH: Math.round(Math.max(240, v.h - 2 * FIT_PAD) * r),
-  }).then(async (buf) => {
-    const bytes = new Uint8Array(buf);
-    if (bytes.length <= 8) return null; // small image: no preview needed
-    const size = new DataView(bytes.buffer, bytes.byteOffset, 8);
-    const type = bytes[8] === 0x89 ? 'image/png' : 'image/jpeg';
-    const url = URL.createObjectURL(new Blob([bytes.subarray(8)], { type }));
-    const el = new Image();
-    el.decoding = 'async';
-    el.draggable = false;
-    el.alt = '';
-    el.src = url;
-    try { await el.decode(); } catch { URL.revokeObjectURL(url); return null; }
-    return { img: el, w: size.getUint32(0, true), h: size.getUint32(4, true), url };
-  }).catch(() => null);
+  }).then(window.__imgvPreview, () => null);
   previews.set(key, p);
   while (previews.size > PREVIEW_MAX) {
     const [k, old] = previews.entries().next().value;
     previews.delete(k);
-    old.then((v) => v && URL.revokeObjectURL(v.url));
   }
   return p;
 }
