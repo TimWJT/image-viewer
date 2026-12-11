@@ -23,7 +23,7 @@ const EXTS = ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'avif', 'svg', 'tif', 
 
 test('version is the same everywhere', () => {
   const cargoVersion = cargo.match(/^version\s*=\s*"([^"]+)"/m)[1];
-  assert.equal(pkg.version, '1.1.1');
+  assert.equal(pkg.version, '1.1.2');
   assert.equal(conf.version, pkg.version);
   assert.equal(cargoVersion, pkg.version);
 });

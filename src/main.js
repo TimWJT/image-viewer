@@ -683,19 +683,32 @@ async function deleteCurrent() {
     deleting = false;
   }
   removeFromList(entry);
+  if (CAN_UNDO_DELETE) deleted.push(entry);
   toast(`Moved ${entry.name} to the ${TRASH}`,
-    CAN_UNDO_DELETE ? { label: 'Undo', run: () => undoDelete(entry) } : null);
+    CAN_UNDO_DELETE ? { label: 'Undo', run: undoDelete } : null);
 }
 
-async function undoDelete(entry) {
+// Every image deleted in this window, newest last: Undo (or Ctrl+Z) puts
+// them back one at a time, not just the latest.
+const deleted = [];
+let undoing = false;
+async function undoDelete() {
+  const entry = deleted.at(-1);
+  if (!entry || undoing) return;
+  undoing = true;
   try {
     await invoke('restore_image', { path: entry.path });
   } catch (e) {
+    deleted.pop(); // gone from the bin (emptied, or restored elsewhere)
     toast(`Could not put ${entry.name} back: ${e}`);
     return;
+  } finally {
+    undoing = false;
   }
+  deleted.pop();
   await openPath(entry.path);
-  toast(`Put back ${entry.name}`);
+  toast(`Put back ${entry.name}`,
+    deleted.length ? { label: `Undo (${deleted.length} more)`, run: undoDelete } : null);
 }
 
 /* rename dialog */
@@ -763,7 +776,10 @@ async function openWithOther() {
 
 async function copyPath() {
   const entry = currentFile();
-  if (!entry) return;
+  if (!entry) {
+    if (img) toast(IS_TAURI ? 'A pasted image has no file path' : 'Copying the file path needs the desktop app');
+    return;
+  }
   try {
     await navigator.clipboard.writeText(entry.path);
     toast('Copied the file path');
@@ -1076,6 +1092,7 @@ window.addEventListener('keydown', (e) => {
     if (k === 'o') { e.preventDefault(); e.shiftKey ? openInNewWindow() : openViaPicker(); return; }
     if (k === 's') { e.preventDefault(); saveDarkCopy(); return; }
     if (k === 'c' && e.shiftKey) { e.preventDefault(); copyPath(); return; }
+    if (k === 'z' && !e.shiftKey && CAN_UNDO_DELETE) { e.preventDefault(); undoDelete(); return; }
     if (k === 'c' && !String(window.getSelection?.() || '')) { e.preventDefault(); copyImage(); return; }
     if (k === 'w' && IS_TAURI) { e.preventDefault(); getCurrentWindow().close().catch(() => {}); return; }
     if (key === '=' || key === '+') { e.preventDefault(); zoomStep(1); return; }
@@ -1106,8 +1123,9 @@ window.addEventListener('keydown', (e) => {
     case '[': nudgeStrength(-5); break;
     case ']': nudgeStrength(5); break;
     case 'i': case 'I': toggleInfo(); break;
-    case 'Delete': deleteCurrent(); break;
-    case 'F2': openRename(); break;
+    // Holding Del must not bin one image after another (Undo only brings back the last).
+    case 'Delete': if (!e.repeat) deleteCurrent(); break;
+    case 'F2': if (!e.repeat) openRename(); break;
     case 'ContextMenu': openMenuFromButton(true); break;
     case '?': toggleHelp(true); break;
     case 'f': case 'F': toggleFullscreen(); break;

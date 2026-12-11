@@ -263,6 +263,11 @@ mod grant_tests {
         assert!(rename_problem(src, "a:b.png").is_some());
         assert!(rename_problem(src, "trailing.png.").is_some());
         assert!(rename_problem(src, " lead.png").is_some());
+        assert!(rename_problem(src, "NUL.png").is_some());
+        assert!(rename_problem(src, "com1.png").is_some());
+        assert!(rename_problem(src, "Aux.old.png").is_some());
+        assert!(rename_problem(src, "console.png").is_none());
+        assert!(rename_problem(src, "com10.png").is_none());
     }
 
     #[test]
@@ -785,6 +790,10 @@ mod wic {
     use windows::Win32::Graphics::Imaging::*;
     use windows::Win32::System::Com::*;
 
+    /// 400 MP (1.6 GB of pixels): far beyond any camera, below what would
+    /// risk running a typical PC out of memory.
+    const MAX_DECODED_PIXELS: u64 = 400_000_000;
+
     struct ComGuard(bool);
     impl Drop for ComGuard {
         fn drop(&mut self) {
@@ -814,6 +823,11 @@ mod wic {
             let rgba = WICConvertBitmapSource(&GUID_WICPixelFormat32bppRGBA, &frame).map_err(e)?;
             let (mut w, mut h) = (0u32, 0u32);
             rgba.GetSize(&mut w, &mut h).map_err(e)?;
+            // A huge (or hostile) TIFF/HEIC header could ask for many GB here,
+            // and a failed allocation ends the whole app. 4 bytes a pixel.
+            if u64::from(w) * u64::from(h) > MAX_DECODED_PIXELS {
+                return Err(format!("{w} × {h} is too large to show"));
+            }
             let stride = w.checked_mul(4).ok_or("image too wide")?;
             let len = (stride as usize)
                 .checked_mul(h as usize)
@@ -904,6 +918,17 @@ fn rename_problem(source: &Path, name: &str) -> Option<String> {
     if name.ends_with(' ') || name.ends_with('.') || name.starts_with(' ') {
         return Some("A file name can't start with a space or end with a space or dot".into());
     }
+    // Device names Windows won't use for a file, even with an ending ("NUL.png").
+    let device = name.split('.').next().unwrap_or("").trim_end().to_ascii_lowercase();
+    let numbered = |p: &str| {
+        device.strip_prefix(p).is_some_and(|n| {
+            n.len() == 1 && n.chars().all(|c| c.is_ascii_digit())
+                || matches!(n, "¹" | "²" | "³")
+        })
+    };
+    if matches!(device.as_str(), "con" | "prn" | "aux" | "nul") || numbered("com") || numbered("lpt") {
+        return Some(format!("Windows keeps the name {} for itself", device.to_uppercase()));
+    }
     let new_ext = ext_lower(Path::new(name));
     if new_ext.is_none() || new_ext != ext_lower(source) {
         return Some("Keep the same file type ending".into());
@@ -918,7 +943,18 @@ fn rename_file(source: &Path, new_name: &str) -> Result<PathBuf, String> {
         return Err(problem);
     }
     let target = source.parent().ok_or("no parent folder")?.join(new_name);
-    let same_file = path_key(&target) == path_key(source); // case-only change
+    // A case-only change ("a.png" -> "A.png"): the "existing" target is the
+    // source itself. macOS disks ignore case too, but path_key doesn't there.
+    #[cfg(windows)]
+    let same_file = path_key(&target) == path_key(source);
+    #[cfg(unix)]
+    let same_file = {
+        use std::os::unix::fs::MetadataExt;
+        match (std::fs::metadata(source), std::fs::metadata(&target)) {
+            (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+            _ => false,
+        }
+    };
     if target.exists() && !same_file {
         return Err(format!("There is already a file called {new_name} here"));
     }
@@ -935,7 +971,25 @@ fn rename_file(source: &Path, new_name: &str) -> Result<PathBuf, String> {
         .map_err(|e| e.message())?;
     }
     #[cfg(not(windows))]
-    std::fs::rename(source, &target).map_err(|e| e.to_string())?;
+    if same_file {
+        std::fs::rename(source, &target).map_err(|e| e.to_string())?;
+    } else {
+        // rename() would silently replace a file created after the check
+        // above. A hard link fails if the name is taken, so link, then drop
+        // the old name. Disks without hard links (FAT, exFAT) fall back.
+        match std::fs::hard_link(source, &target) {
+            Ok(()) => {
+                if let Err(e) = std::fs::remove_file(source) {
+                    let _ = std::fs::remove_file(&target);
+                    return Err(e.to_string());
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                return Err(format!("There is already a file called {new_name} here"));
+            }
+            Err(_) => std::fs::rename(source, &target).map_err(|e| e.to_string())?,
+        }
+    }
     Ok(target)
 }
 

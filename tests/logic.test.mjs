@@ -225,6 +225,10 @@ test('rename refuses names Windows cannot hold', () => {
   for (const bad of ['', '   ', 'a/b', 'a\\b', 'a:b', 'what?', 'x"y', 'end.', 'end ', ' start', 'tab\there']) {
     assert.notEqual(nameProblem(bad), '', JSON.stringify(bad));
   }
+  for (const bad of ['NUL', 'con', 'Aux.old', 'com1', 'LPT9 ']) {
+    assert.notEqual(nameProblem(bad), '', JSON.stringify(bad));
+  }
+  for (const ok of ['console', 'nullable', 'com10', 'aux-notes']) assert.equal(nameProblem(ok), '', ok);
 });
 
 test('TIFF and HEIC need the desktop app; the rest show in a browser', () => {

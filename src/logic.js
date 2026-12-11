@@ -20,12 +20,16 @@ export function splitName(name) {
   return dot > 0 ? { stem: base.slice(0, dot), ext: base.slice(dot) } : { stem: base, ext: '' };
 }
 
+// Device names Windows won't use for a file, even with an ending ("NUL.png").
+const RESERVED_NAME = /^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])\s*(\.|$)/i;
+
 /** Why `stem` cannot be a file name, or '' if it can. Rust checks again. */
 export function nameProblem(stem) {
   const s = String(stem);
   if (!s.trim()) return 'Type a name';
   if (/[\\/:*?"<>|\u0000-\u001f]/.test(s)) return 'A file name can\'t contain \\ / : * ? " < > |';
   if (/^ | $|\.$/.test(s)) return 'A file name can\'t start with a space or end with a space or dot';
+  if (RESERVED_NAME.test(s)) return `Windows keeps the name ${s.split('.')[0].trim()} for itself`;
   return '';
 }
 
