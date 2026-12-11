@@ -23,7 +23,7 @@ const EXTS = ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'avif', 'svg', 'tif', 
 
 test('version is the same everywhere', () => {
   const cargoVersion = cargo.match(/^version\s*=\s*"([^"]+)"/m)[1];
-  assert.equal(pkg.version, '1.1.4');
+  assert.equal(pkg.version, '1.1.5');
   assert.equal(conf.version, pkg.version);
   assert.equal(cargoVersion, pkg.version);
 });
@@ -39,11 +39,17 @@ test('the workflow attaches the standalone file build.mjs actually writes', () =
   assert.match(workflow, /files: 'dist-standalone\/Image Viewer\.html'/);
 });
 
-test('no updater: nothing needs a signing key', () => {
-  assert.equal(conf.bundle.createUpdaterArtifacts, false);
-  assert.ok(!conf.plugins?.updater);
-  assert.doesNotMatch(workflow, /secrets.TAURI_SIGNING/);
-  assert.doesNotMatch(cargo, /tauri-plugin-updater/);
+test('updater: signed artifacts, the key in CI, and only opt-in checks', () => {
+  assert.equal(conf.bundle.createUpdaterArtifacts, true);
+  assert.match(conf.plugins.updater.pubkey, /^[A-Za-z0-9+/=]{100,}$/);
+  assert.deepEqual(conf.plugins.updater.endpoints, ['https://github.com/TimWJT/image-viewer/releases/latest/download/latest.json']);
+  assert.match(workflow, /TAURI_SIGNING_PRIVATE_KEY: \$\{\{ secrets.TAURI_SIGNING_PRIVATE_KEY \}\}/);
+  assert.match(workflow, /TAURI_SIGNING_PRIVATE_KEY_PASSWORD: \$\{\{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD \}\}/);
+  assert.match(cargo, /tauri-plugin-updater/);
+  // The page never gets updater permissions; checks go through main.rs.
+  assert.doesNotMatch(read('src-tauri/capabilities/default.json'), /"updater:/);
+  // Off by default: the start-up check only runs once the user turned it on.
+  assert.match(read('src/main.js'), /prefs\.get\('autoUpdate', false\) === true && getCurrentWindow\(\)\.label === 'main'/);
 });
 
 test('file associations, NSIS registration, the dialog filter and Rust agree on the extensions', () => {

@@ -2,7 +2,7 @@
 
 A fast image **viewer** for PNG, JPG, WebP, GIF, BMP, AVIF, SVG, TIFF and HEIC, with a **dark mode for images**: one key (`D`) turns a bright screenshot, document or white-background diagram into a dark version, without touching the file.
 
-Not an editor, not a library, not a cloud album. It can rename an image or move it to the Recycle Bin, and nothing more. Your files never leave the machine and the app makes no network requests.
+Not an editor, not a library, not a cloud album. It can rename an image or move it to the Recycle Bin, and nothing more. Your files never leave the machine. The app only goes online to check for a new version, and only when you ask it to (⋯ menu → **Check for updates**, or turn on **Check for updates at start**).
 
 ## Download
 
@@ -10,7 +10,9 @@ Not an editor, not a library, not a cloud album. It can rename an image or move 
 
 **Recommended for most people.** On that page, click **Download Image Viewer for Windows** at the top, then open the file it downloads.
 
-On a Mac or Linux, or want a version that runs without installing? The same page lists every other file under **Other downloads**.
+Windows will warn "Windows protected your PC" the first time (the app isn't code-signed): click **More info**, then **Run anyway**.
+
+On Linux, or want a version that runs without installing? The same page lists every other file under **Other downloads**.
 
 ## Run from source
 

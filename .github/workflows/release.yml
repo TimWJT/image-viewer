@@ -5,8 +5,12 @@ name: release
 # Installers for every platform are built and attached to a DRAFT release,
 # which you review and publish by hand from the Releases page.
 #
-# No in-app updater: the app has no updater plugin and `createUpdaterArtifacts`
-# is false, so the build needs no TAURI_SIGNING_PRIVATE_KEY secret.
+# Updates: the app checks only when asked (or when the user turned on the check
+# at start). The build signs the update files with TAURI_SIGNING_PRIVATE_KEY
+# (repo secret; the key itself lives in ~/.tauri/image-viewer.key on Tim's PC)
+# and tauri-action uploads latest.json, which the app reads from the latest
+# published release. Lose the key and existing installs can't update.
+# Note: the updater only sees a release once it is published (not a draft).
 # The icons in src-tauri/icons/ are committed; CI does not regenerate them.
 
 on:
@@ -25,10 +29,6 @@ jobs:
         include:
           - platform: windows-latest
             args: ''
-          - platform: macos-latest
-            args: '--target aarch64-apple-darwin'
-          - platform: macos-latest
-            args: '--target x86_64-apple-darwin'
           - platform: ubuntu-22.04
             args: ''
 
@@ -42,8 +42,6 @@ jobs:
           cache: npm
 
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
 
       - uses: swatinem/rust-cache@v2
         with:
@@ -70,6 +68,8 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           tagName: ${{ github.ref_name }}
           releaseName: 'Image Viewer ${{ github.ref_name }}'
@@ -77,7 +77,7 @@ jobs:
             ## ⬇️ [Download Image Viewer for Windows](https://github.com/TimWJT/image-viewer/releases/download/${{ github.ref_name }}/Image.Viewer_${{ steps.ver.outputs.version }}_x64-setup.exe)
 
             **Recommended for most people.** Once it has downloaded, open the file and follow the steps.
-            On a Mac or Linux, or want a different file? See **Other downloads** below.
+            On Linux, or want a different file? See **Other downloads** below.
 
             ## Other downloads
 
@@ -86,21 +86,15 @@ jobs:
             | Your computer | Download the file ending in |
             |---|---|
             | **Windows** | **`_x64-setup.exe`** |
-            | **Mac with Apple silicon** (M1, M2, M3, M4…) | **`_aarch64.dmg`** |
-            | **Mac with Intel** | **`_x64.dmg`** |
             | **Linux** (Ubuntu, Debian, Mint) | **`.deb`** |
             | **Linux** (any other) | **`.AppImage`** |
             | **No install** — runs in any browser | **`Image.Viewer.html`** |
-
-            Not sure which Mac you have? Apple menu → **About This Mac**. "Chip: Apple M…"
-            means Apple silicon; "Processor: Intel" means Intel.
 
             ### First launch warnings
 
             The app is free and not code-signed, so your system will warn once:
 
             - **Windows** — "Windows protected your PC": click **More info**, then **Run anyway**.
-            - **macOS** — right-click the app, choose **Open**, then confirm.
 
             ### The other files
 

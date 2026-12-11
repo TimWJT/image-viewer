@@ -954,7 +954,54 @@ const MENU_ACTIONS = {
   'show': showInFolder,
   'open-with': openWithOther,
   'delete': deleteCurrent,
+  'update': () => checkForUpdate(false),
+  'auto-update': () => setAutoUpdate(!prefs.get('autoUpdate', false)),
 };
+
+/* ---------- updates ---------- */
+// The app only goes online for this: when the user picks "Check for updates",
+// or at start once they turned "Check for updates at start" on (off by default).
+let updateBusy = false;
+
+async function checkForUpdate(quiet) {
+  if (!IS_TAURI || updateBusy) return;
+  updateBusy = true;
+  if (!quiet) toast('Checking for updates…');
+  try {
+    const version = await invoke('check_update');
+    if (version) {
+      toast(`Version ${version} is out`, { label: 'Install and restart', run: installUpdate });
+    } else if (!quiet) {
+      toast('You have the latest version');
+    }
+  } catch {
+    if (!quiet) toast('Could not check for updates. Are you online?');
+  } finally {
+    updateBusy = false;
+  }
+}
+
+async function installUpdate() {
+  toast('Downloading the update…');
+  try {
+    await invoke('install_update'); // restarts the app when done
+  } catch {
+    toast('Could not install the update', { label: 'Try again', run: () => checkForUpdate(false) });
+  }
+}
+
+function setAutoUpdate(on) {
+  prefs.set('autoUpdate', on);
+  showAutoUpdate();
+  toast(on ? 'Will check for updates each time the app starts' : 'Will only check for updates when you ask');
+}
+
+function showAutoUpdate() {
+  const on = prefs.get('autoUpdate', false) === true;
+  $('#auto-update-state').textContent = on ? 'On' : 'Off';
+  $('[data-act="auto-update"]').setAttribute('aria-checked', String(on));
+}
+showAutoUpdate();
 
 /* ---------- details panel ---------- */
 let infoToken = 0;
@@ -1431,6 +1478,10 @@ const boot = (async function boot() {
 
 boot.finally(async () => {
   if (!IS_TAURI) return;
+  // Once per app start: only the first window checks.
+  if (prefs.get('autoUpdate', false) === true && getCurrentWindow().label === 'main') {
+    setTimeout(() => checkForUpdate(true), 3000);
+  }
   await externalOpenListener;
   await invoke('external_open_ready');
 }).catch(() => toast('Could not finish startup'));
