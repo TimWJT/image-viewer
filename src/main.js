@@ -113,6 +113,14 @@ function setList(entries, at) {
 /* ---------- decoded image cache with neighbour preloading ---------- */
 const CACHE_MAX = 5;
 const cache = new Map(); // src -> Promise<HTMLImageElement>
+const cacheReady = new Set(); // srcs in `cache` that have finished loading
+
+/** startup.js's early load of the launch image, if it is for `src` (once). */
+function adoptEarlyImage(src) {
+  const early = window.__imgvEarly;
+  window.__imgvEarly = null;
+  return early && early.src === src ? early : null;
+}
 
 function loadImage(src) {
   let p = cache.get(src);
@@ -122,31 +130,96 @@ function loadImage(src) {
     return p;
   }
   p = new Promise((resolve, reject) => {
-    const img = new Image();
+    // The image the app was opened with may already be on its way (startup.js).
+    const early = adoptEarlyImage(src);
+    const img = early || new Image();
     img.decoding = 'async';
     img.draggable = false;
     img.alt = '';
     // asset.localhost is another origin; CORS keeps canvas export untainted.
-    if (IS_TAURI) img.crossOrigin = 'anonymous';
+    if (IS_TAURI && !early) img.crossOrigin = 'anonymous';
     img.onload = () => {
       // Decode off the main thread first so the swap paints in one frame, but
       // never wait on it for long: a backgrounded page may defer decode().
       const decoded = img.decode ? img.decode().catch(() => {}) : Promise.resolve();
-      Promise.race([decoded, new Promise((r) => setTimeout(r, 250))]).then(() => resolve(img));
+      Promise.race([decoded, new Promise((r) => setTimeout(r, 250))]).then(() => {
+        if (cache.get(src) === p) cacheReady.add(src);
+        resolve(img);
+      });
     };
     img.onerror = () => reject(new Error('decode failed'));
-    img.src = src;
+    if (!early) img.src = src;
+    // Already settled: decode() tells a loaded image from a broken one.
+    else if (early.complete) early.decode().then(img.onload, img.onerror);
   });
   p.catch(() => cache.delete(src));
   cache.set(src, p);
-  while (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value);
+  while (cache.size > CACHE_MAX) uncache(cache.keys().next().value);
   return p;
 }
 
+// The way the user last stepped: holding an arrow key, the image after next
+// is preloaded too, so a slow decode can keep up.
+let lastDir = 1;
+
+function uncache(src) {
+  cache.delete(src);
+  cacheReady.delete(src);
+}
+
 function preloadNeighbours() {
-  for (const i of neighbourIndexes(list.length, index, 1)) {
+  const want = neighbourIndexes(list.length, index, 1);
+  if (list.length > 3) want.push((index + 2 * lastDir + list.length) % list.length);
+  for (const i of want) {
     loadImage(srcOf(list[i])).catch(() => {});
   }
+}
+
+/* ---------- quick previews of big TIFF and HEIC images (Windows desktop) ---------- */
+// A TIFF or HEIC is converted in Rust before the page can show it, which for a
+// big one takes a few hundred ms. Rust can hand over a window-sized copy far
+// sooner (preview_image in main.rs). It shows at once, and the full image
+// replaces it as soon as that is ready, for zooming in and for copies.
+const PREVIEW_MAX = 12;
+const previews = new Map(); // path -> Promise<{ img, w, h, url } | null>
+
+function canPreview(entry) {
+  return IS_TAURI && IS_WINDOWS && !!entry?.path && needsDesktopDecoder(entry.name);
+}
+
+function loadPreview(entry) {
+  const key = entry.path;
+  let p = previews.get(key);
+  if (p) return p;
+  // Sized for the window as it is; a bigger window shows it slightly soft
+  // until the full image arrives a moment later.
+  const r = dpr();
+  const v = viewSize();
+  p = invoke('preview_image', {
+    path: key,
+    maxW: Math.round(Math.max(320, v.w - 2 * FIT_PAD) * r),
+    maxH: Math.round(Math.max(240, v.h - 2 * FIT_PAD) * r),
+  }).then(async (buf) => {
+    const bytes = new Uint8Array(buf);
+    if (bytes.length <= 8) return null; // small image: no preview needed
+    const size = new DataView(bytes.buffer, bytes.byteOffset, 8);
+    const type = bytes[8] === 0x89 ? 'image/png' : 'image/jpeg';
+    const url = URL.createObjectURL(new Blob([bytes.subarray(8)], { type }));
+    const el = new Image();
+    el.decoding = 'async';
+    el.draggable = false;
+    el.alt = '';
+    el.src = url;
+    try { await el.decode(); } catch { URL.revokeObjectURL(url); return null; }
+    return { img: el, w: size.getUint32(0, true), h: size.getUint32(4, true), url };
+  }).catch(() => null);
+  previews.set(key, p);
+  while (previews.size > PREVIEW_MAX) {
+    const [k, old] = previews.entries().next().value;
+    previews.delete(k);
+    old.then((v) => v && URL.revokeObjectURL(v.url));
+  }
+  return p;
 }
 
 /* ---------- view state ---------- */
@@ -336,28 +409,27 @@ function showError(entry) {
   root.removeAttribute('data-has-image');
 }
 
-async function show(i) {
-  const entry = list[i];
-  if (!entry) { showEmpty(); return; }
-  index = i;
-  const token = ++showToken;
-  updateTitle();
-  setLoading(true);
-  let next;
-  try {
-    next = await loadImage(srcOf(entry));
-  } catch {
-    if (token === showToken) { setLoading(false); showError(entry); updateInfo(); }
-    return;
-  }
-  if (token !== showToken) return;
-  setLoading(false);
+// While a preview is on stage: the full image on its way (copies wait for it).
+let fullPending = null;
 
+/** Settles once the full image is on stage (at once unless a preview is
+ *  showing); rejects if the user moved on to another image meanwhile. */
+function fullImage() {
+  if (!fullPending) return Promise.resolve();
+  const entry = list[index];
+  return fullPending.then(() => {
+    if (list[index] !== entry) throw new Error('moved on');
+  });
+}
+
+/** Put `el` on stage as the image of `entry`, `w` × `h` pixels, fitted. */
+function place(entry, el, w, h) {
+  fullPending = null;
   // A cached element may still be on stage (same image twice); reuse it as is.
-  if (img && img !== next) img.remove();
-  img = next;
-  natW = img.naturalWidth;
-  natH = img.naturalHeight;
+  if (img && img !== el) img.remove();
+  img = el;
+  natW = w;
+  natH = h;
   if (!natW || !natH) {
     // An SVG with no width/height of its own: show it at a sensible size.
     natW = natH = 1024;
@@ -371,6 +443,61 @@ async function show(i) {
   root.setAttribute('data-has-image', '');
   fitToWindow();
   updateInfo();
+}
+
+/** Replace the preview on stage with the full image, keeping zoom and turns. */
+function swapIn(full) {
+  const preview = img;
+  fullPending = null;
+  img = full;
+  const sizeChanged = full.naturalWidth && (full.naturalWidth !== natW || full.naturalHeight !== natH);
+  if (sizeChanged) { natW = full.naturalWidth; natH = full.naturalHeight; }
+  els.frame.appendChild(full); // on top of the preview, same place
+  if (fitMode) fitToWindow(); else layout();
+  if (sizeChanged) updateInfo();
+  // Drop the preview once the full image has painted, so nothing blinks.
+  requestAnimationFrame(() => requestAnimationFrame(() => { if (img !== preview) preview.remove(); }));
+}
+
+async function show(i) {
+  const entry = list[i];
+  if (!entry) { showEmpty(); return; }
+  index = i;
+  const token = ++showToken;
+  updateTitle();
+  setLoading(true);
+  const src = srcOf(entry);
+  const full = loadImage(src);
+
+  // Not preloaded: a big TIFF or HEIC shows its quick preview, unless
+  // the full image happens to be ready first.
+  if (!cacheReady.has(src) && canPreview(entry)) {
+    const fullDone = full.then(() => null, () => null);
+    const pv = await Promise.race([fullDone, loadPreview(entry).then((p) => p || fullDone)]);
+    if (token !== showToken) return;
+    if (pv) {
+      setLoading(false);
+      place(entry, pv.img, pv.w, pv.h);
+      fullPending = full;
+      // If the page cannot decode it after all, the preview stays and copies
+      // say they failed (fullPending rejects) rather than copy the preview.
+      full.then((el) => {
+        if (token === showToken && img === pv.img) swapIn(el);
+      }, () => {}).finally(() => { if (token === showToken) preloadNeighbours(); });
+      return;
+    }
+  }
+
+  let next;
+  try {
+    next = await full;
+  } catch {
+    if (token === showToken) { setLoading(false); showError(entry); updateInfo(); }
+    return;
+  }
+  if (token !== showToken) return;
+  setLoading(false);
+  place(entry, next, next.naturalWidth, next.naturalHeight);
   preloadNeighbours();
 }
 
@@ -387,6 +514,7 @@ function updateTitle() {
 
 function go(dir) {
   if (list.length < 2) return;
+  lastDir = dir > 0 ? 1 : -1;
   const { index: next, wrapped } = stepIndex(list.length, index, dir);
   if (wrapped) toast(dir > 0 ? 'Back to the first image' : 'Jumped to the last image');
   show(next);
@@ -582,7 +710,11 @@ function canvasBlob(canvas) {
 async function copyImage() {
   if (!img) return;
   try {
-    const blob = canvasBlob(renderCanvas(dark.on));
+    // Clipboard writes must start inside the click, so a full image still
+    // on its way (a preview is showing) goes in as a promise.
+    const blob = fullPending
+      ? fullImage().then(() => canvasBlob(renderCanvas(dark.on)))
+      : canvasBlob(renderCanvas(dark.on));
     await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
     toast((dark.on ? 'Copied the dark version' : 'Copied image') + stillNote(list[index]));
   } catch (e) {
@@ -596,6 +728,7 @@ async function saveDarkCopy() {
   const entry = list[index];
   saving = true;
   try {
+    await fullImage();
     const blob = await canvasBlob(renderCanvas(true));
     if (IS_TAURI && entry.path) {
       const bytes = new Uint8Array(await blob.arrayBuffer());
@@ -657,7 +790,8 @@ function currentFile() {
 function removeFromList(entry) {
   const at = list.indexOf(entry);
   if (at < 0) return;
-  cache.delete(srcOf(entry));
+  uncache(srcOf(entry));
+  previews.delete(entry.path);
   list = list.filter((e) => e !== entry);
   if (!list.length) {
     index = -1;
@@ -747,7 +881,8 @@ async function submitRename() {
   try {
     const newPath = await invoke('rename_image', { path: entry.path, newName });
     // Same image, new name: update the entry in place so nothing reloads.
-    cache.delete(srcOf(entry));
+    uncache(srcOf(entry));
+    previews.delete(entry.path);
     entry.path = newPath;
     entry.name = baseName(newPath);
     closeRename();

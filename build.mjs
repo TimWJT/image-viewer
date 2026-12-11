@@ -49,7 +49,9 @@ const css = await build({
 // The bundles go to disk verbatim. `<\/script` is only meaningful inside a JS
 // string literal, so escaping it in a file that is loaded as a script would
 // corrupt any future `</script` appearing in a regex literal.
-const bundleJs = js.outputFiles[0].text;
+// A performance test build appends its test script (never set for releases).
+const benchScript = process.env.IMGV_BENCH_SCRIPT ? '\n' + await readFile(process.env.IMGV_BENCH_SCRIPT, 'utf8') : '';
+const bundleJs = js.outputFiles[0].text + benchScript;
 const bundleStartup = startup.outputFiles[0].text;
 const bundleCss = css.outputFiles[0].text;
 // Escape only the copies that get inlined into a <script> block, where a literal

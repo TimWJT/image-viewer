@@ -219,6 +219,32 @@ mod grant_tests {
         }
     }
 
+    /// Manual check of previews: every image in IMGV_PREVIEW_DIR gets a
+    /// "<name>.preview" next to it (8-byte size header removed), and timings.
+    /// IMGV_PREVIEW_DIR=<scratch folder> cargo test --release previews -- --ignored --nocapture
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn previews_of_real_files() {
+        let dir = PathBuf::from(std::env::var("IMGV_PREVIEW_DIR").expect("IMGV_PREVIEW_DIR"));
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let p = entry.unwrap().path();
+            if !ext_lower(&p).is_some_and(|x| DECODED_EXTS.contains(&x.as_str())) {
+                continue;
+            }
+            let t = std::time::Instant::now();
+            let preview = wic::preview(&p, 1600, 900).expect("decodes");
+            let ms = t.elapsed().as_millis();
+            match preview {
+                Some(pv) => {
+                    println!("{}: {}x{} -> {} KB in {ms} ms", p.display(), pv.width, pv.height, pv.bytes.len() / 1024);
+                    std::fs::write(p.with_extension("preview"), pv.bytes).unwrap();
+                }
+                None => println!("{}: no preview ({ms} ms)", p.display()),
+            }
+        }
+    }
+
     /// Manual check on throwaway files (uses the real Recycle Bin):
     /// IMGV_FILE_TEST_DIR=<empty scratch folder> cargo test file_actions -- --ignored
     #[cfg(windows)]
@@ -614,6 +640,21 @@ fn first_file_arg<I: IntoIterator<Item = String>>(args: I, cwd: &Path) -> Option
 
 /* ---------- commands ---------- */
 
+/// Performance test builds only (`--features bench`): the injected test script
+/// reports its timings here and the app quits. A no-op in normal builds.
+#[tauri::command]
+fn bench_done(app: tauri::AppHandle, result: String) {
+    #[cfg(feature = "bench")]
+    {
+        if let Ok(out) = std::env::var("IMGV_BENCH_OUT") {
+            let _ = std::fs::write(out, result);
+        }
+        app.exit(0);
+    }
+    #[cfg(not(feature = "bench"))]
+    let _ = (app, result);
+}
+
 #[tauri::command]
 fn initial_file(state: State<'_, InitialFile>) -> Option<String> {
     state.0.lock().ok()?.take()
@@ -847,6 +888,215 @@ mod wic {
             Ok(out)
         }
     }
+
+    /// A screen-sized copy of a big image, for the page to show at once while
+    /// it decodes the full image (which zooming needs) in the background.
+    pub struct Preview {
+        /// The full image's size.
+        pub width: u32,
+        pub height: u32,
+        /// A JPEG, or a PNG when the image may be transparent.
+        pub bytes: Vec<u8>,
+    }
+
+    fn may_have_alpha(format: &windows::core::GUID) -> bool {
+        [
+            GUID_WICPixelFormat32bppBGRA,
+            GUID_WICPixelFormat32bppRGBA,
+            GUID_WICPixelFormat32bppPBGRA,
+            GUID_WICPixelFormat32bppPRGBA,
+            GUID_WICPixelFormat64bppRGBA,
+            GUID_WICPixelFormat64bppBGRA,
+            GUID_WICPixelFormat64bppPRGBA,
+            GUID_WICPixelFormat64bppPBGRA,
+            GUID_WICPixelFormat128bppRGBAFloat,
+            GUID_WICPixelFormat128bppPRGBAFloat,
+            GUID_WICPixelFormat64bppRGBAHalf,
+            GUID_WICPixelFormat8bppIndexed,
+            GUID_WICPixelFormat4bppIndexed,
+            GUID_WICPixelFormat2bppIndexed,
+            GUID_WICPixelFormat1bppIndexed,
+        ]
+        .contains(format)
+    }
+
+    unsafe fn encode_jpeg(factory: &IWICImagingFactory, source: &IWICBitmapSource) -> windows::core::Result<Vec<u8>> {
+        use windows::Win32::System::Com::STREAM_SEEK_CUR;
+        let (mut w, mut h) = (0u32, 0u32);
+        source.GetSize(&mut w, &mut h)?;
+        let pixels = WICConvertBitmapSource(&GUID_WICPixelFormat24bppBGR, source)?;
+        // A JPEG of these pixels is far smaller than the pixels themselves.
+        let buf = vec![0u8; w as usize * h as usize * 3 + 65536];
+        let stream = factory.CreateStream()?;
+        stream.InitializeFromMemory(&buf)?;
+        let encoder = factory.CreateEncoder(&GUID_ContainerFormatJpeg, std::ptr::null())?;
+        encoder.Initialize(&stream, WICBitmapEncoderNoCache)?;
+        let mut frame = None;
+        let mut options = None;
+        encoder.CreateNewFrame(&mut frame, &mut options)?;
+        let frame = frame.ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_FAIL))?;
+        frame.Initialize(options.as_ref())?;
+        frame.SetSize(w, h)?;
+        let mut format = GUID_WICPixelFormat24bppBGR;
+        frame.SetPixelFormat(&mut format)?;
+        frame.WriteSource(&pixels, std::ptr::null())?;
+        frame.Commit()?;
+        encoder.Commit()?;
+        let mut len = 0u64;
+        stream.Seek(0, STREAM_SEEK_CUR, Some(&mut len))?;
+        // The stream wrote into `buf` through the pointer it was given.
+        let mut out = buf;
+        out.truncate(len as usize);
+        Ok(out)
+    }
+
+    /// The frame decoded by the codec itself at the smallest size it can
+    /// (1/2, 1/4 or 1/8, where the codec offers it) that is still at least 80% of `tw` × `th`,
+    /// which skips much of the decoding work. A preview a little under the
+    /// window's size is fine: the full image follows within moments. None when
+    /// the codec cannot scale.
+    unsafe fn native_scaled(
+        factory: &IWICImagingFactory,
+        frame: &IWICBitmapFrameDecode,
+        w: u32,
+        h: u32,
+        tw: u32,
+        th: u32,
+    ) -> Option<IWICBitmapSource> {
+        let transform: IWICBitmapSourceTransform = windows::core::Interface::cast(frame).ok()?;
+        let (sw, sh) = [8u32, 4, 2]
+            .into_iter()
+            .map(|d| (w.div_ceil(d), h.div_ceil(d)))
+            .find(|&(sw, sh)| sw * 5 >= tw * 4 && sh * 5 >= th * 4)?;
+        let (mut cw, mut ch) = (sw, sh);
+        transform.GetClosestSize(&mut cw, &mut ch).ok()?;
+        if cw * 5 < tw * 4 || ch * 5 < th * 4 || cw >= w {
+            return None;
+        }
+        let mut format = frame.GetPixelFormat().ok()?;
+        transform.GetClosestPixelFormat(&mut format).ok()?;
+        let bpp = if format == GUID_WICPixelFormat8bppGray {
+            1
+        } else if format == GUID_WICPixelFormat24bppBGR {
+            3
+        } else {
+            return None;
+        };
+        let stride = (cw * bpp).next_multiple_of(4);
+        let mut buf = vec![0u8; stride as usize * ch as usize];
+        transform
+            .CopyPixels(std::ptr::null(), cw, ch, &format, WICBitmapTransformRotate0, stride, &mut buf)
+            .ok()?;
+        let bitmap = factory.CreateBitmapFromMemory(cw, ch, &format, stride, &buf).ok()?;
+        windows::core::Interface::cast(&bitmap).ok()
+    }
+
+    /// A copy of the image at `path` that fits in `max_w` × `max_h` (the
+    /// window), or None when the image is no bigger than that. Like
+    /// `decode_to_png` it shows the stored pixels as they are (no rotation or
+    /// colour profile), so the full image that replaces it looks the same.
+    pub fn preview(path: &Path, max_w: u32, max_h: u32) -> Result<Option<Preview>, String> {
+        let e = |e: windows::core::Error| e.message();
+        unsafe {
+            let _com = ComGuard(CoInitializeEx(None, COINIT_MULTITHREADED).is_ok());
+            let factory: IWICImagingFactory =
+                CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).map_err(e)?;
+            let decoder = factory
+                .CreateDecoderFromFilename(
+                    &HSTRING::from(path.as_os_str()),
+                    None,
+                    GENERIC_READ,
+                    WICDecodeMetadataCacheOnDemand,
+                )
+                .map_err(e)?;
+            let frame = decoder.GetFrame(0).map_err(e)?;
+            let (mut w, mut h) = (0u32, 0u32);
+            frame.GetSize(&mut w, &mut h).map_err(e)?;
+            if w == 0 || h == 0 || u64::from(w) * u64::from(h) > MAX_DECODED_PIXELS {
+                return Ok(None);
+            }
+            let fit = (f64::from(max_w) / f64::from(w)).min(f64::from(max_h) / f64::from(h));
+            if fit >= 1.0 {
+                return Ok(None);
+            }
+            let tw = ((f64::from(w) * fit).round() as u32).max(1);
+            let th = ((f64::from(h) * fit).round() as u32).max(1);
+            let mut source = match native_scaled(&factory, &frame, w, h, tw, th) {
+                Some(s) => s,
+                None => windows::core::Interface::cast(&frame).map_err(e)?,
+            };
+            let (mut sw, mut sh) = (0u32, 0u32);
+            source.GetSize(&mut sw, &mut sh).map_err(e)?;
+            if sw > tw {
+                let scaler = factory.CreateBitmapScaler().map_err(e)?;
+                scaler.Initialize(&source, tw, th, WICBitmapInterpolationModeFant).map_err(e)?;
+                source = windows::core::Interface::cast(&scaler).map_err(e)?;
+            }
+            let alpha = frame.GetPixelFormat().map_or(true, |f| may_have_alpha(&f));
+            let bytes = if alpha {
+                let rgba = WICConvertBitmapSource(&GUID_WICPixelFormat32bppRGBA, &source).map_err(e)?;
+                let (mut ow, mut oh) = (0u32, 0u32);
+                rgba.GetSize(&mut ow, &mut oh).map_err(e)?;
+                let mut pixels = vec![0u8; ow as usize * oh as usize * 4];
+                rgba.CopyPixels(std::ptr::null(), ow * 4, &mut pixels).map_err(e)?;
+                let mut out = Vec::new();
+                let mut enc = png::Encoder::new(&mut out, ow, oh);
+                enc.set_color(png::ColorType::Rgba);
+                enc.set_depth(png::BitDepth::Eight);
+                enc.set_compression(png::Compression::Fast);
+                enc.write_header()
+                    .and_then(|mut wr| wr.write_image_data(&pixels))
+                    .map_err(|e| e.to_string())?;
+                out
+            } else {
+                encode_jpeg(&factory, &source).map_err(e)?
+            };
+            Ok(Some(Preview { width: w, height: h, bytes }))
+        }
+    }
+}
+
+/// A quick window-sized copy of a big TIFF or HEIC (see `wic::preview`):
+/// 8 bytes of the full image's width and height (little-endian u32s), then the
+/// encoded copy. Empty when there is none: the image is small, it is not a
+/// TIFF or HEIC, or this is not Windows. (A JPEG preview was tried and saved
+/// nothing: the page decodes a JPEG about as fast as Windows does.)
+#[tauri::command]
+async fn preview_image(
+    path: String,
+    max_w: u32,
+    max_h: u32,
+    grants: State<'_, Grants>,
+) -> Result<tauri::ipc::Response, String> {
+    let file = readable(&grants, &path)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(windows)]
+        {
+            if !ext_lower(&file).is_some_and(|x| DECODED_EXTS.contains(&x.as_str())) {
+                return Ok(tauri::ipc::Response::new(Vec::new()));
+            }
+            let (max_w, max_h) = (max_w.clamp(64, 16384), max_h.clamp(64, 16384));
+            let out = match wic::preview(&file, max_w, max_h) {
+                Ok(Some(p)) => {
+                    let mut out = Vec::with_capacity(p.bytes.len() + 8);
+                    out.extend_from_slice(&p.width.to_le_bytes());
+                    out.extend_from_slice(&p.height.to_le_bytes());
+                    out.extend_from_slice(&p.bytes);
+                    out
+                }
+                // No preview is never an error: the page shows the image itself.
+                _ => Vec::new(),
+            };
+            Ok(tauri::ipc::Response::new(out))
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (file, max_w, max_h);
+            Ok(tauri::ipc::Response::new(Vec::new()))
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// The bytes the page gets for an image, and their MIME type.
@@ -1179,6 +1429,15 @@ fn main() {
                 .find(|w| w.label == "main")
                 .ok_or("tauri.conf.json has no main window")?
                 .clone();
+            // Launched with an image: put it in the page's address, so the
+            // page can start loading it before its own script has even run
+            // (startup.js). It is already granted, above.
+            let mut config = config;
+            if let Some(path) = app.state::<InitialFile>().0.lock().ok().and_then(|f| f.clone()) {
+                let mut url = tauri::Url::parse("https://localhost/index.html").expect("static base URL is valid");
+                url.query_pairs_mut().append_pair("file", &path);
+                config.url = tauri::WebviewUrl::App(format!("index.html?{}", url.query().unwrap_or_default()).into());
+            }
             tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?
                 .zoom_hotkeys_enabled(PAGE_RECEIVES_PINCH)
                 .build()?;
@@ -1197,7 +1456,9 @@ fn main() {
             restore_image,
             rename_image,
             show_in_folder,
-            open_with
+            open_with,
+            preview_image,
+            bench_done
         ])
         .build(tauri::generate_context!())
         .expect("failed to start Image Viewer")
