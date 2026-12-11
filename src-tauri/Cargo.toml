@@ -26,10 +26,6 @@ tauri-plugin-single-instance = "2"
 tauri-plugin-window-state = "2"
 # "Move to Recycle Bin" (Trash on macOS), and Undo on Windows.
 trash = "5"
-# Update check, only when the user asks for it or turned on "Check for
-# updates at start" (off by default). The page has no updater permission: it
-# goes through check_update / install_update below.
-tauri-plugin-updater = "2"
 
 [features]
 # Performance test build only (tools/perf-bench.js, ai-notes/perf-2026-12-11.md):

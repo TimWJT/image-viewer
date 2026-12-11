@@ -5,12 +5,8 @@ name: release
 # Installers for every platform are built and attached to a DRAFT release,
 # which you review and publish by hand from the Releases page.
 #
-# Updates: the app checks only when asked (or when the user turned on the check
-# at start). The build signs the update files with TAURI_SIGNING_PRIVATE_KEY
-# (repo secret; the key itself lives in ~/.tauri/image-viewer.key on Tim's PC)
-# and tauri-action uploads latest.json, which the app reads from the latest
-# published release. Lose the key and existing installs can't update.
-# Note: the updater only sees a release once it is published (not a draft).
+# No in-app updater: the app has no updater plugin and `createUpdaterArtifacts`
+# is false, so the build needs no TAURI_SIGNING_PRIVATE_KEY secret.
 # The icons in src-tauri/icons/ are committed; CI does not regenerate them.
 
 on:
@@ -68,8 +64,6 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           tagName: ${{ github.ref_name }}
           releaseName: 'Image Viewer ${{ github.ref_name }}'

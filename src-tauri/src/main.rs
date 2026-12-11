@@ -1120,47 +1120,6 @@ fn image_bytes(path: &Path) -> Result<(Vec<u8>, &'static str), String> {
         .map_err(|e| e.to_string())
 }
 
-/* ---------- updates: only when the user asks (or turned on the check at start) ---------- */
-
-/// The update found by the last check, kept for install_update.
-struct PendingUpdate(Mutex<Option<tauri_plugin_updater::Update>>);
-
-/// Asks GitHub for the latest release (the only network request the app
-/// makes). The newer version's number, or None when this one is the latest.
-#[tauri::command]
-async fn check_update(
-    app: tauri::AppHandle,
-    pending: State<'_, PendingUpdate>,
-) -> Result<Option<String>, String> {
-    use tauri_plugin_updater::UpdaterExt;
-    let update = app
-        .updater()
-        .map_err(|e| e.to_string())?
-        .check()
-        .await
-        .map_err(|e| e.to_string())?;
-    let version = update.as_ref().map(|u| u.version.clone());
-    *pending.0.lock().unwrap_or_else(|p| p.into_inner()) = update;
-    Ok(version)
-}
-
-/// Downloads the update found by check_update (its signature is checked
-/// against the public key in tauri.conf.json), installs it and restarts.
-#[tauri::command]
-async fn install_update(app: tauri::AppHandle, pending: State<'_, PendingUpdate>) -> Result<(), String> {
-    let update = pending
-        .0
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .take()
-        .ok_or("no update to install")?;
-    update
-        .download_and_install(|_, _| {}, || {})
-        .await
-        .map_err(|e| e.to_string())?;
-    app.restart();
-}
-
 /* ---------- file actions: delete, rename, show in folder, open with ---------- */
 
 /// Moves an opened image (or one beside it) to the Recycle Bin / Trash.
@@ -1425,8 +1384,6 @@ fn main() {
             }
         }))
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
-        .manage(PendingUpdate(Mutex::new(None)))
         .plugin(tauri_plugin_window_state::Builder::default().build())
         .register_asynchronous_uri_scheme_protocol("asset", |ctx, request, responder| {
             let app = ctx.app_handle().clone();
@@ -1511,8 +1468,6 @@ fn main() {
             show_in_folder,
             open_with,
             preview_image,
-            check_update,
-            install_update,
             bench_done
         ])
         .build(tauri::generate_context!())
